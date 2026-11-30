@@ -27,6 +27,11 @@ type recordDecoder struct {
 	mapKeys map[string][]string
 	mapVals map[string][][]byte
 
+	// keyNames interns map keys, so a key seen before costs a lookup instead of a string
+	// allocation. It stops growing at maxInternedKeys so unbounded distinct keys can't grow it
+	// without bound.
+	keyNames map[string]string
+
 	// mapEntries holds the nested Record per map column, one slot per row position in the current
 	// batch (sized to s.batchSize) rather than one shared buffer reused on every row: like rows
 	// (below), a slot is embedded by reference into the record returned for that row position and
@@ -70,6 +75,7 @@ func (s *sharedState) newRecordDecoder() *recordDecoder {
 	if len(s.mapOrder) > 0 {
 		d.mapKeys = make(map[string][]string, len(s.mapOrder))
 		d.mapVals = make(map[string][][]byte, len(s.mapOrder))
+		d.keyNames = make(map[string]string)
 		d.mapEntries = make(map[string][]record.Record, len(s.mapOrder))
 		for _, field := range s.mapOrder {
 			d.mapEntries[field] = make([]record.Record, s.batchSize)
@@ -271,11 +277,27 @@ func (d *recordDecoder) collectMapLeaf(field, leaf string, columnValues []parque
 			continue
 		}
 		if leaf == "key" {
-			d.mapKeys[field] = append(d.mapKeys[field], string(v.ByteArray()))
+			d.mapKeys[field] = append(d.mapKeys[field], d.internKey(v.ByteArray()))
 			continue
 		}
 		d.mapVals[field] = append(d.mapVals[field], v.ByteArray())
 	}
+}
+
+// maxInternedKeys bounds recordDecoder's key table.
+const maxInternedKeys = 4096
+
+// internKey returns b as a string, reusing the string from an earlier identical key.
+func (d *recordDecoder) internKey(b []byte) string {
+	if key, ok := d.keyNames[string(b)]; ok {
+		return key
+	}
+
+	key := string(b)
+	if len(d.keyNames) < maxInternedKeys {
+		d.keyNames[key] = key
+	}
+	return key
 }
 
 // appendMapFields appends one KindMap field per non-empty map column, in mapOrder. A key with no
