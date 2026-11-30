@@ -1,6 +1,7 @@
 package jsonio
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,9 @@ type recordDecoder struct {
 
 	// lines iterates the chunk this decoder currently owns, nil when it owns none.
 	lines *chunkLines
+
+	// br is this worker's read buffer, reused across every chunk it claims.
+	br *bufio.Reader
 
 	// json decodes one NDJSON line at a time into a canonical record.
 	json *ObjectDecoder
@@ -119,12 +123,13 @@ func (d *recordDecoder) openNextChunk() (bool, error) {
 		return false, nil
 	}
 
-	lines, err := d.s.openChunk(chunkIdx, chunkStart)
+	lines, err := d.s.openChunk(chunkIdx, chunkStart, d.br)
 	if err != nil {
 		return false, fmt.Errorf("ndjson %s: chunk %d: %w", d.s.name, chunkIdx, err)
 	}
 
 	d.lines = lines
+	d.br = lines.br
 	return true, nil
 }
 

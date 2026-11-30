@@ -30,9 +30,9 @@ type chunkLines struct {
 }
 
 // openChunk resolves chunk chunkIdx, starting at chunkStart, onto a line boundary and returns an
-// iterator over the lines it owns.
-func (s *sharedState) openChunk(chunkIdx, chunkStart int64) (*chunkLines, error) {
-	br, boundaryBytesRead, err := s.openChunkReader(chunkIdx, chunkStart)
+// iterator over the lines it owns. A non-nil reuse is the caller's read buffer to recycle.
+func (s *sharedState) openChunk(chunkIdx, chunkStart int64, reuse *bufio.Reader) (*chunkLines, error) {
+	br, boundaryBytesRead, err := s.openChunkReader(chunkIdx, chunkStart, reuse)
 	if err != nil {
 		return nil, err
 	}

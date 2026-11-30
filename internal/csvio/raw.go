@@ -1,6 +1,7 @@
 package csvio
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -36,6 +37,8 @@ func (r *rawSource) Close() error {
 
 // DecodeRaw claims byte-range chunks from the shared queue until none remain or ctx is cancelled.
 func (r *rawSource) DecodeRaw(ctx context.Context, out chan<- [][]byte, stats *pool.DecodeStats) error {
+	var br *bufio.Reader // this call's read buffer, reused across every chunk it claims.
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -46,32 +49,36 @@ func (r *rawSource) DecodeRaw(ctx context.Context, out chan<- [][]byte, stats *p
 			return nil
 		}
 
-		if err := r.decodeChunk(ctx, idx, start, out, stats); err != nil {
+		var err error
+		if br, err = r.decodeChunk(ctx, idx, start, br, out, stats); err != nil {
 			return err
 		}
 	}
 }
 
-// decodeChunk streams every row of one claimed chunk to out in fixed-size batches.
+// decodeChunk streams every row of one claimed chunk to out in fixed-size batches, returning the
+// (possibly newly allocated) read buffer for the caller to reuse on its next chunk.
 func (r *rawSource) decodeChunk(
 	ctx context.Context,
 	chunkIdx, chunkStart int64,
+	reuse *bufio.Reader,
 	out chan<- [][]byte,
 	stats *pool.DecodeStats,
-) error {
-	lines, err := r.s.openChunk(chunkIdx, chunkStart)
+) (*bufio.Reader, error) {
+	lines, err := r.s.openChunk(chunkIdx, chunkStart, reuse)
 	if err != nil {
-		return err
+		return reuse, err
 	}
+	br := lines.br
 
 	batch := make([][]byte, 0, r.s.batchSize)
 	for {
 		line, lineErr := lines.next()
 		if errors.Is(lineErr, io.EOF) {
-			return r.flush(ctx, batch, out, stats)
+			return br, r.flush(ctx, batch, out, stats)
 		}
 		if lineErr != nil {
-			return lineErr
+			return br, lineErr
 		}
 
 		row := make([]byte, len(line))
@@ -80,7 +87,7 @@ func (r *rawSource) decodeChunk(
 
 		if len(batch) >= r.s.batchSize {
 			if err = r.flush(ctx, batch, out, stats); err != nil {
-				return err
+				return br, err
 			}
 			batch = make([][]byte, 0, r.s.batchSize)
 		}

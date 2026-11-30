@@ -15,6 +15,9 @@ import (
 type chunkDecoder struct {
 	s  *sharedState
 	rb *recordBatcher
+
+	// br is this worker's read buffer, reused across every chunk it claims.
+	br *bufio.Reader
 }
 
 // Decode claims chunk indices from the shared queue until none remain or ctx is cancelled.
@@ -29,39 +32,42 @@ func (d *chunkDecoder) Decode(ctx context.Context, out chan<- [][]byte, stats *p
 			return nil
 		}
 
-		if err := d.s.processChunk(ctx, chunkIdx, chunkStart, d.rb, out, stats); err != nil {
+		if err := d.processChunk(ctx, chunkIdx, chunkStart, out, stats); err != nil {
 			return fmt.Errorf("ndjson %s: chunk %d: %w", d.s.name, chunkIdx, err)
 		}
 	}
 }
 
 // processChunk positions a reader at a resolved line boundary for chunk chunkIdx and reads its body.
-func (s *sharedState) processChunk(
+func (d *chunkDecoder) processChunk(
 	ctx context.Context,
 	chunkIdx, chunkStart int64,
-	rb *recordBatcher,
 	out chan<- [][]byte,
 	stats *pool.DecodeStats,
 ) error {
-	lines, err := s.openChunk(chunkIdx, chunkStart)
+	lines, err := d.s.openChunk(chunkIdx, chunkStart, d.br)
 	if err != nil {
 		return err
 	}
+	d.br = lines.br
 
-	return s.readChunkBody(ctx, lines, rb, out, stats)
+	return d.s.readChunkBody(ctx, lines, d.rb, out, stats)
 }
 
 // openChunkReader returns a reader over the shared file positioned at a resolved line boundary
 // for chunk chunkIdx, plus the number of bytes read past chunkStart while resolving that
-// boundary.
-func (s *sharedState) openChunkReader(chunkIdx, chunkStart int64) (*bufio.Reader, int64, error) {
+// boundary. A non-nil reuse is repointed at the chunk instead of allocating a new buffer.
+func (s *sharedState) openChunkReader(
+	chunkIdx, chunkStart int64,
+	reuse *bufio.Reader,
+) (*bufio.Reader, int64, error) {
 	if chunkIdx == 0 {
 		sr := io.NewSectionReader(s.f, 0, s.size)
-		return bufio.NewReaderSize(sr, s.readBufferSize), 0, nil
+		return s.readerOver(reuse, sr, s.size), 0, nil
 	}
 
 	sr := io.NewSectionReader(s.f, chunkStart-1, s.size-(chunkStart-1))
-	br := bufio.NewReaderSize(sr, s.readBufferSize)
+	br := s.readerOver(reuse, sr, s.size-(chunkStart-1))
 
 	first, err := br.ReadByte()
 	if err != nil {
@@ -77,6 +83,16 @@ func (s *sharedState) openChunkReader(chunkIdx, chunkStart int64) (*bufio.Reader
 	}
 
 	return br, int64(len(discarded)), nil
+}
+
+// readerOver returns reuse repointed at sr, or a new reader sized to min(readBufferSize, length).
+func (s *sharedState) readerOver(reuse *bufio.Reader, sr io.Reader, length int64) *bufio.Reader {
+	if reuse != nil {
+		reuse.Reset(sr)
+		return reuse
+	}
+
+	return bufio.NewReaderSize(sr, int(min(int64(s.readBufferSize), length)))
 }
 
 // readChunkBody batches the lines of one chunk into rb (see recordBatcher), enqueuing them for a

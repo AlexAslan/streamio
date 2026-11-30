@@ -1,6 +1,7 @@
 package csvio
 
 import (
+	"bufio"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -29,6 +30,9 @@ type recordDecoder struct {
 
 	// rows reads the chunk this decoder currently owns, nil when it owns none.
 	rows *csvRowReader
+
+	// br is this worker's read buffer, reused across every chunk it claims.
+	br *bufio.Reader
 }
 
 // NewDecoder opens src as a stream of canonical records. NewDecoder does not take ownership of
@@ -128,12 +132,13 @@ func (d *recordDecoder) openNextChunk() (bool, error) {
 		return false, nil
 	}
 
-	rows, err := d.s.openChunkRows(chunkIdx, chunkStart)
+	rows, err := d.s.openChunkRows(chunkIdx, chunkStart, d.br)
 	if err != nil {
 		return false, fmt.Errorf("csv %s: chunk %d: %w", d.s.name, chunkIdx, err)
 	}
 
 	d.rows = rows
+	d.br = rows.br
 	return true, nil
 }
 
@@ -190,12 +195,13 @@ func (s *sharedState) ensureHeader(fieldCount int) []string {
 // otherwise have had to skip past.
 type csvRowReader struct {
 	r    *csv.Reader
-	stop int64 // InputOffset value past which no further row is claimed.
+	br   *bufio.Reader // the read buffer r drains, handed back so the decoder can reuse it.
+	stop int64         // InputOffset value past which no further row is claimed.
 }
 
 // openChunkRows opens a csvRowReader over chunk chunkIdx, starting at chunkStart.
-func (s *sharedState) openChunkRows(chunkIdx, chunkStart int64) (*csvRowReader, error) {
-	br, boundaryBytesRead, err := s.openChunkReader(chunkIdx, chunkStart)
+func (s *sharedState) openChunkRows(chunkIdx, chunkStart int64, reuse *bufio.Reader) (*csvRowReader, error) {
+	br, boundaryBytesRead, err := s.openChunkReader(chunkIdx, chunkStart, reuse)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +213,7 @@ func (s *sharedState) openChunkRows(chunkIdx, chunkStart int64) (*csvRowReader, 
 
 	return &csvRowReader{
 		r:    cr,
+		br:   br,
 		stop: int64(s.chunkSize) - boundaryBytesRead,
 	}, nil
 }
