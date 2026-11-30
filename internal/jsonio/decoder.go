@@ -34,6 +34,13 @@ type ObjectDecoder struct {
 	// without bound.
 	names map[string]string
 
+	// arena, when set, backs decoded string values instead of one allocation each. Its owner
+	// resets it once the batch those values belong to is finished.
+	arena *record.Arena
+
+	// scratch holds an unescaped string before it is copied into arena.
+	scratch []byte
+
 	// path is the chain of field names from the document root down to the value being decoded. It
 	// is only joined into a string when an error needs to name the value.
 	path []string
@@ -193,8 +200,8 @@ func (d *ObjectDecoder) readName() (string, error) {
 	return name, nil
 }
 
-// readString reads the next JSON string into a freshly allocated byte slice, unescaping it only
-// when it contains an escape. The next token must be a string.
+// readString reads the next JSON string into a freshly allocated byte slice (or d.arena's memory
+// when set), unescaping it only when it contains an escape. The next token must be a string.
 func (d *ObjectDecoder) readString() ([]byte, error) {
 	raw, err := d.dec.ReadValue()
 	if err != nil {
@@ -203,10 +210,22 @@ func (d *ObjectDecoder) readString() ([]byte, error) {
 
 	body := raw[1 : len(raw)-1]
 	if bytes.IndexByte(body, '\\') >= 0 {
-		return jsontext.AppendUnquote(make([]byte, 0, len(body)), raw)
+		if d.arena == nil {
+			return jsontext.AppendUnquote(make([]byte, 0, len(body)), raw)
+		}
+
+		var unquoteErr error
+		d.scratch, unquoteErr = jsontext.AppendUnquote(d.scratch[:0], raw)
+		if unquoteErr != nil {
+			return nil, unquoteErr
+		}
+		return d.arena.Copy(d.scratch), nil
 	}
 	if len(body) == 0 {
 		return []byte{}, nil
+	}
+	if d.arena != nil {
+		return d.arena.Copy(body), nil
 	}
 	return append([]byte(nil), body...), nil
 }

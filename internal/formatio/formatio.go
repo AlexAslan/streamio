@@ -39,6 +39,13 @@ type RecordDecoder interface {
 	io.Closer
 }
 
+// BatchStarter is the optional capability of a RecordDecoder that backs its records' bytes with
+// batch-lived scratch. BeginBatch is called once before each batch is filled, which ends the
+// lifetime of every record the previous batch handed out.
+type BatchStarter interface {
+	BeginBatch()
+}
+
 // SplittableRecordDecoder is the optional capability of a RecordDecoder whose input several decode
 // workers can share. A RecordDecoder that doesn't implement it is driven by exactly one worker.
 type SplittableRecordDecoder interface {

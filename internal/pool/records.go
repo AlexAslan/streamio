@@ -130,6 +130,7 @@ func splitDecoders(dec formatio.RecordDecoder, limit int) []formatio.RecordDecod
 // other workers — see formatio.RowErrorTracker.
 type recordWorker struct {
 	dec            formatio.RecordDecoder
+	batchStarter   formatio.BatchStarter // dec's BatchStarter, nil when it has none.
 	enc            formatio.RecordEncoder
 	transformer    options.Transformer
 	rowErrors      *formatio.RowErrorTracker
@@ -166,6 +167,8 @@ func newRecordWorker(
 		onRowErrorSkip: cfg.OnRowErrorSkip,
 		batch:          make([]record.Record, cfg.Run.BatchSize),
 	}
+
+	w.batchStarter, _ = dec.(formatio.BatchStarter)
 
 	for _, newFilter := range cfg.RowFilters {
 		f, err := newFilter()
@@ -242,6 +245,10 @@ func (w *recordWorker) decode(ctx context.Context, out chan<- [][]byte, stats *D
 // distinguishes row content from I/O failures, e.g. Parquet) returns immediately, exactly as
 // streamio behaved before this option existed.
 func (w *recordWorker) decodeBatch(ctx context.Context, stats *DecodeStats) (int, error) {
+	if w.batchStarter != nil {
+		w.batchStarter.BeginBatch()
+	}
+
 	filled := 0
 	for filled < len(w.batch) {
 		n, err := w.dec.DecodeNext(ctx, w.batch[filled:])

@@ -467,3 +467,37 @@ func TestNewDecoder_LinesLongerThanReadBuffer(t *testing.T) {
 		assert.Equal(t, long, got[2][0].str)
 	}
 }
+
+// TestNewDecoder_BeginBatchReusesStringMemory checks string values stay intact across a whole batch
+// and that BeginBatch hands their memory to the next batch.
+func TestNewDecoder_BeginBatchReusesStringMemory(t *testing.T) {
+	path := writeTemp(t, "{\"s\":\"alpha\"}\n{\"s\":\"beta\"}\n{\"s\":\"gamma\"}\n{\"s\":\"delta\"}\n"+
+		"{\"s\":\"omega\"}\n{\"s\":\"sigma\"}\n")
+	dec := openRecordDecoder(t, path, newConfig(1, 0, 0))
+	starter, ok := dec.(formatio.BatchStarter)
+	require.True(t, ok, "the NDJSON record decoder should implement formatio.BatchStarter")
+
+	batch := make([]record.Record, 2)
+	next := func() {
+		starter.BeginBatch()
+		n, err := dec.DecodeNext(context.Background(), batch)
+		require.NoError(t, err)
+		require.Equal(t, 2, n)
+	}
+
+	next()
+	assert.Equal(t, "alpha", string(batch[0][0].Value.Str), "an earlier record must survive a later one")
+	assert.Equal(t, "beta", string(batch[1][0].Value.Str))
+
+	// The arena may grow while the first batch fills, leaving that batch's bytes in an older array;
+	// from the second batch on it has settled, so the third must land where the second did.
+	next()
+	assert.Equal(t, "gamma", string(batch[0][0].Value.Str))
+	assert.Equal(t, "delta", string(batch[1][0].Value.Str))
+	settled := &batch[0][0].Value.Str[0]
+
+	next()
+	assert.Equal(t, "omega", string(batch[0][0].Value.Str))
+	assert.Equal(t, "sigma", string(batch[1][0].Value.Str))
+	assert.Same(t, settled, &batch[0][0].Value.Str[0], "BeginBatch should reuse the arena's memory")
+}

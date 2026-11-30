@@ -390,3 +390,32 @@ func TestRunRecords_ContextCancellation(t *testing.T) {
 		t.Fatalf("RunRecords error = %v, want context.Canceled", err)
 	}
 }
+
+// batchStartingDecoder is a countingDecoder that also implements formatio.BatchStarter.
+type batchStartingDecoder struct {
+	*countingDecoder
+
+	begun *atomic.Int64
+}
+
+func (d batchStartingDecoder) BeginBatch() {
+	d.begun.Add(1)
+}
+
+// TestRunRecords_CallsBeginBatchOncePerBatch checks a decoder that opts into formatio.BatchStarter
+// is told when each batch begins, once per batch rather than once per record.
+func TestRunRecords_CallsBeginBatchOncePerBatch(t *testing.T) {
+	const total, batchSize = 100, 8
+
+	dec := batchStartingDecoder{countingDecoder: newCountingDecoder(total), begun: &atomic.Int64{}}
+	sink, _ := collectingDocSink()
+	cfg := options.New(options.WithParallelWorkers(1), options.WithBatchSize(batchSize))
+
+	if _, err := pool.RunRecords(context.Background(), cfg, dec, newFieldEncoder(-1), nil, sink); err != nil {
+		t.Fatalf("RunRecords: %v", err)
+	}
+
+	if got, want := dec.begun.Load(), int64((total+batchSize-1)/batchSize); got != want {
+		t.Errorf("BeginBatch called %d times, want %d", got, want)
+	}
+}
