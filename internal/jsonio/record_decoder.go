@@ -25,8 +25,10 @@ type recordDecoder struct {
 	// br is this worker's read buffer, reused across every chunk it claims.
 	br *bufio.Reader
 
-	// arena backs every string value this decoder hands out for the current batch.
+	// arena and nest back every string value and nested object or array this decoder hands out
+	// for the current batch.
 	arena record.Arena
+	nest  nestScratch
 
 	// json decodes one NDJSON line at a time into a canonical record.
 	json *ObjectDecoder
@@ -47,13 +49,21 @@ func NewDecoder(cfg options.Config, src options.Source) (formatio.RecordDecoder,
 // ownership of the input file.
 func (s *sharedState) newRecordDecoder() *recordDecoder {
 	d := &recordDecoder{s: s, json: NewObjectDecoder()}
-	d.json.arena = &d.arena
+	d.wireScratch()
 	return d
 }
 
-// BeginBatch releases the previous batch's string values so the next batch reuses their memory.
+// wireScratch points d's ObjectDecoder at the batch scratch d resets in BeginBatch.
+func (d *recordDecoder) wireScratch() {
+	d.json.arena = &d.arena
+	d.json.nest = &d.nest
+}
+
+// BeginBatch releases the previous batch's string values and nested values so the next batch reuses
+// their memory.
 func (d *recordDecoder) BeginBatch() {
 	d.arena.Reset()
+	d.nest.reset()
 }
 
 // Split returns up to limit decoders over the same file, this one first, capped at the number of

@@ -41,6 +41,10 @@ type ObjectDecoder struct {
 	// scratch holds an unescaped string before it is copied into arena.
 	scratch []byte
 
+	// nest, when set, backs nested objects and arrays the way arena backs strings, instead of
+	// allocating each one. It shares arena's owner and lifetime.
+	nest *nestScratch
+
 	// path is the chain of field names from the document root down to the value being decoded. It
 	// is only joined into a string when an error needs to name the value.
 	path []string
@@ -62,6 +66,10 @@ func NewObjectDecoder() *ObjectDecoder {
 func (d *ObjectDecoder) Decode(rec record.Record, doc []byte) (record.Record, error) {
 	rec = rec.Reset()
 	d.path = d.path[:0]
+	if d.nest != nil {
+		d.nest.fieldStack = d.nest.fieldStack[:0]
+		d.nest.valueStack = d.nest.valueStack[:0]
+	}
 	d.src.Reset(doc)
 	d.dec.Reset(&d.src)
 
@@ -113,6 +121,65 @@ func (d *ObjectDecoder) decodeObjectBody(rec record.Record) (record.Record, erro
 	}
 }
 
+// decodeScratchObject is decodeObjectBody for a nested object when d.nest is set: it collects the
+// fields on a work stack, then copies them into the batch's slab, so a steady stream of batches
+// allocates nothing for them.
+func (d *ObjectDecoder) decodeScratchObject() (record.Value, error) {
+	n := d.nest
+	start := len(n.fieldStack)
+	for {
+		field, done, err := d.nextFieldName()
+		if err != nil {
+			return record.Value{}, err
+		}
+		if done {
+			break
+		}
+
+		v, err := d.decodeFieldValue(field)
+		if err != nil {
+			return record.Value{}, err
+		}
+		n.fieldStack = append(n.fieldStack, record.Field{Name: field, Value: v})
+	}
+
+	if len(n.fieldStack) == start {
+		return record.Map(nil), nil
+	}
+	fields := n.fields.copyOf(n.fieldStack[start:])
+	n.fieldStack = n.fieldStack[:start]
+	return record.Map(fields), nil
+}
+
+// nextFieldName reads the next object name, reporting done at the closing brace.
+func (d *ObjectDecoder) nextFieldName() (string, bool, error) {
+	if d.dec.PeekKind() == '"' {
+		name, err := d.readName()
+		return name, false, err
+	}
+
+	tok, err := d.dec.ReadToken()
+	if err != nil {
+		return "", false, err
+	}
+	if tok.Kind() == jsontext.KindEndObject {
+		return "", true, nil
+	}
+	return "", false, fmt.Errorf("%w: object name is %v", ErrUnexpectedToken, tok.Kind())
+}
+
+// decodeFieldValue reads the value of the field called name, keeping d.path pointing at it while
+// it does.
+func (d *ObjectDecoder) decodeFieldValue(name string) (record.Value, error) {
+	d.path = append(d.path, name)
+	v, err := d.decodeValue()
+	if err != nil {
+		return v, err
+	}
+	d.path = d.path[:len(d.path)-1]
+	return v, nil
+}
+
 // decodeListBody reads elements until the array's closing bracket, returning them in order.
 func (d *ObjectDecoder) decodeListBody() ([]record.Value, error) {
 	var elements []record.Value
@@ -128,6 +195,34 @@ func (d *ObjectDecoder) decodeListBody() ([]record.Value, error) {
 		}
 		elements = append(elements, v)
 	}
+}
+
+// decodeScratchList is decodeListBody for a nested array when d.nest is set; see
+// decodeScratchObject.
+func (d *ObjectDecoder) decodeScratchList() (record.Value, error) {
+	n := d.nest
+	start := len(n.valueStack)
+	for {
+		if d.dec.PeekKind() == ']' {
+			if _, err := d.dec.ReadToken(); err != nil {
+				return record.Value{}, err
+			}
+			break
+		}
+
+		v, err := d.decodeValue()
+		if err != nil {
+			return record.Value{}, err
+		}
+		n.valueStack = append(n.valueStack, v)
+	}
+
+	if len(n.valueStack) == start {
+		return record.List(nil), nil
+	}
+	elements := n.values.copyOf(n.valueStack[start:])
+	n.valueStack = n.valueStack[:start]
+	return record.List(elements), nil
 }
 
 // decodeValue reads one complete JSON value — scalar, nested object, or nested array — at the
@@ -154,12 +249,18 @@ func (d *ObjectDecoder) decodeValue() (record.Value, error) {
 	case jsontext.KindNumber:
 		return d.numberFromToken(tok)
 	case jsontext.KindBeginObject:
+		if d.nest != nil {
+			return d.decodeScratchObject()
+		}
 		nested, nestedErr := d.decodeObjectBody(nil)
 		if nestedErr != nil {
 			return record.Value{}, nestedErr
 		}
 		return record.Map(nested), nil
 	case jsontext.KindBeginArray:
+		if d.nest != nil {
+			return d.decodeScratchList()
+		}
 		elements, listErr := d.decodeListBody()
 		if listErr != nil {
 			return record.Value{}, listErr
