@@ -273,3 +273,29 @@ func TestRunRaw_NoGoroutineLeak(t *testing.T) {
 		t.Errorf("goroutine leak: %d goroutines before, %d after 20 RunRaw calls", before, after)
 	}
 }
+
+// TestRunRaw_CountsDocumentsDeliveredBeforeASinkFailure checks the dispatched count stays exact
+// when the sink fails partway through a batch: the documents it accepted are counted, the one it
+// rejected and the ones after it are not.
+func TestRunRaw_CountsDocumentsDeliveredBeforeASinkFailure(t *testing.T) {
+	errSink := errors.New("sink full")
+	batch := [][]byte{[]byte("a"), []byte("b"), []byte("c"), []byte("d")}
+
+	var calls atomic.Int64
+	sink := func(context.Context, []byte) error {
+		if calls.Add(1) == 3 {
+			return errSink
+		}
+		return nil
+	}
+
+	cfg := options.New(options.WithParallelWorkers(1))
+	res, err := pool.RunRaw(context.Background(), cfg, &batchRawSource{batch: batch, batches: 1}, sink)
+
+	if !errors.Is(err, errSink) {
+		t.Fatalf("err = %v, want %v", err, errSink)
+	}
+	if res.Stats.DocumentsDispatched != 2 {
+		t.Errorf("DocumentsDispatched = %d, want 2", res.Stats.DocumentsDispatched)
+	}
+}

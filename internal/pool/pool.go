@@ -142,13 +142,19 @@ func dispatchBatch(
 	dispatched, dispatchNs *atomic.Int64,
 ) error {
 	start := time.Now()
-	defer func() { dispatchNs.Add(int64(time.Since(start))) }()
+	sent := int64(0)
+	defer func() {
+		dispatchNs.Add(int64(time.Since(start)))
+		// Counted locally and added once: a shared atomic bumped per document is contended by every
+		// dispatch worker. The deferred add keeps the count exact when the sink fails mid-batch.
+		dispatched.Add(sent)
+	}()
 
 	for _, doc := range batch {
 		if err := sink(ctx, doc); err != nil {
 			return err
 		}
-		dispatched.Add(1)
+		sent++
 	}
 
 	return nil
