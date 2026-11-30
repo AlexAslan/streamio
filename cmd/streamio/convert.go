@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	parquetgo "github.com/AlexAslan/parquet-go"
+	parquetgo "github.com/parquet-go/parquet-go"
 	"github.com/spf13/cobra"
 
 	"github.com/AlexAslan/streamio"
