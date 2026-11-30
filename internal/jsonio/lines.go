@@ -14,6 +14,9 @@ import (
 type chunkLines struct {
 	br *bufio.Reader
 
+	// spill assembles a line longer than the read buffer for nextBorrowed.
+	spill []byte
+
 	// bytesRead counts from the chunk's start, including the bytes the boundary resolution
 	// consumed before the first line of this chunk's body.
 	bytesRead int64
@@ -27,9 +30,6 @@ type chunkLines struct {
 
 	// eof records that the underlying reader is spent, so a later call doesn't read again.
 	eof bool
-
-	// spill assembles a line longer than the read buffer for nextBorrowed.
-	spill []byte
 }
 
 // openChunk resolves chunk chunkIdx, starting at chunkStart, onto a line boundary and returns an

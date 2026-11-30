@@ -1,3 +1,4 @@
+//nolint:testpackage // tests the unexported slab and nestScratch.
 package jsonio
 
 import (
@@ -11,21 +12,24 @@ import (
 
 // nestedDocs mixes empty containers, containers inside containers of the other kind, escapes and
 // scalars after nested values, which is what makes the work stacks interleave.
-var nestedDocs = []string{
-	`{"a":{},"b":[],"c":1}`,
-	`{"o":{"x":1,"y":{"z":[1,2,{"w":"deep"}]},"s":"tail"},"after":true}`,
-	`{"l":[[1,2],[3,[4,5]],{"k":"v"},[]],"n":null}`,
-	`{"e":"line\nbreak","m":{"q\"uote":"esc\\aped"},"f":1.5}`,
-	`{"only":{"one":{"two":{"three":[{"four":4}]}}}}`,
+func nestedDocs() []string {
+	return []string{
+		`{"a":{},"b":[],"c":1}`,
+		`{"o":{"x":1,"y":{"z":[1,2,{"w":"deep"}]},"s":"tail"},"after":true}`,
+		`{"l":[[1,2],[3,[4,5]],{"k":"v"},[]],"n":null}`,
+		`{"e":"line\nbreak","m":{"q\"uote":"esc\\aped"},"f":1.5}`,
+		`{"only":{"one":{"two":{"three":[{"four":4}]}}}}`,
+	}
 }
 
 // TestObjectDecoder_BatchScratchMatchesPlainDecoding checks that decoding through the batch
 // scratch gives exactly what plain allocation gives, with a whole batch held at once and across
 // batches that reuse the scratch.
 func TestObjectDecoder_BatchScratchMatchesPlainDecoding(t *testing.T) {
+	docs := nestedDocs()
 	plain := NewObjectDecoder()
-	want := make([]record.Record, len(nestedDocs))
-	for i, doc := range nestedDocs {
+	want := make([]record.Record, len(docs))
+	for i, doc := range docs {
 		var err error
 		want[i], err = plain.Decode(nil, []byte(doc))
 		require.NoError(t, err)
@@ -33,19 +37,19 @@ func TestObjectDecoder_BatchScratchMatchesPlainDecoding(t *testing.T) {
 
 	rd := &recordDecoder{json: NewObjectDecoder()}
 	rd.wireScratch()
-	batch := make([]record.Record, len(nestedDocs))
+	batch := make([]record.Record, len(docs))
 
 	for round := range 3 {
 		rd.BeginBatch()
-		for i, doc := range nestedDocs {
+		for i, doc := range docs {
 			var err error
 			batch[i], err = rd.json.Decode(batch[i], []byte(doc))
 			require.NoError(t, err)
 		}
 		// Compared only after the whole batch is decoded, so a later record that clobbered an
 		// earlier one's nested values would show.
-		for i := range nestedDocs {
-			assert.Equal(t, want[i], batch[i], "round %d, doc %d: %s", round, i, nestedDocs[i])
+		for i := range docs {
+			assert.Equal(t, want[i], batch[i], "round %d, doc %d: %s", round, i, docs[i])
 		}
 	}
 }

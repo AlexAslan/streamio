@@ -166,7 +166,7 @@ func TestRunRaw_DecodeErrorStillDispatchesQueuedDocuments(t *testing.T) {
 	}
 }
 
-var errSink = errors.New("sink failure")
+var errSinkFull = errors.New("sink failure")
 
 func TestRunRaw_SinkErrorPropagatesAndStopsDecoding(t *testing.T) {
 	// Enough documents that, absent cancellation, decoding would take a while to finish; if the
@@ -176,7 +176,7 @@ func TestRunRaw_SinkErrorPropagatesAndStopsDecoding(t *testing.T) {
 	for i := range docs {
 		docs[i] = []byte("x")
 	}
-	sink := func(context.Context, []byte) error { return errSink }
+	sink := func(context.Context, []byte) error { return errSinkFull }
 	cfg := options.New(options.WithParallelWorkers(1))
 
 	done := make(chan struct{})
@@ -192,8 +192,8 @@ func TestRunRaw_SinkErrorPropagatesAndStopsDecoding(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunRaw did not return within 5s of a sink error — decode workers may not be stopping")
 	}
-	if !errors.Is(err, errSink) {
-		t.Fatalf("got err %v, want errSink", err)
+	if !errors.Is(err, errSinkFull) {
+		t.Fatalf("got err %v, want errSinkFull", err)
 	}
 	if result.Stats.DocumentsDispatched != 0 {
 		t.Fatalf("DocumentsDispatched = %d, want 0 after sink rejects first document",
@@ -278,13 +278,12 @@ func TestRunRaw_NoGoroutineLeak(t *testing.T) {
 // when the sink fails partway through a batch: the documents it accepted are counted, the one it
 // rejected and the ones after it are not.
 func TestRunRaw_CountsDocumentsDeliveredBeforeASinkFailure(t *testing.T) {
-	errSink := errors.New("sink full")
 	batch := [][]byte{[]byte("a"), []byte("b"), []byte("c"), []byte("d")}
 
 	var calls atomic.Int64
 	sink := func(context.Context, []byte) error {
 		if calls.Add(1) == 3 {
-			return errSink
+			return errSinkFull
 		}
 		return nil
 	}
@@ -292,8 +291,8 @@ func TestRunRaw_CountsDocumentsDeliveredBeforeASinkFailure(t *testing.T) {
 	cfg := options.New(options.WithParallelWorkers(1))
 	res, err := pool.RunRaw(context.Background(), cfg, &batchRawSource{batch: batch, batches: 1}, sink)
 
-	if !errors.Is(err, errSink) {
-		t.Fatalf("err = %v, want %v", err, errSink)
+	if !errors.Is(err, errSinkFull) {
+		t.Fatalf("err = %v, want %v", err, errSinkFull)
 	}
 	if res.Stats.DocumentsDispatched != 2 {
 		t.Errorf("DocumentsDispatched = %d, want 2", res.Stats.DocumentsDispatched)

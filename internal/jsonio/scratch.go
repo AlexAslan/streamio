@@ -28,8 +28,8 @@ func (s *slab[T]) copyOf(vals []T) []T {
 
 // take appends vals to the current block and returns the part it added.
 func (s *slab[T]) take(vals []T) []T {
-	block := append(s.blocks[s.cur], vals...)
-	s.blocks[s.cur] = block
+	s.blocks[s.cur] = append(s.blocks[s.cur], vals...)
+	block := s.blocks[s.cur]
 	return block[len(block)-len(vals) : len(block) : len(block)]
 }
 

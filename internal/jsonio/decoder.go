@@ -27,7 +27,6 @@ var (
 // across many lines without per-line allocation.
 type ObjectDecoder struct {
 	dec *jsontext.Decoder
-	src bytes.Reader
 
 	// names interns field names, so a name seen before costs a map lookup instead of a string
 	// allocation. It is capped at maxInternedNames so a stream of distinct keys can't grow it
@@ -38,9 +37,6 @@ type ObjectDecoder struct {
 	// resets it once the batch those values belong to is finished.
 	arena *record.Arena
 
-	// scratch holds an unescaped string before it is copied into arena.
-	scratch []byte
-
 	// nest, when set, backs nested objects and arrays the way arena backs strings, instead of
 	// allocating each one. It shares arena's owner and lifetime.
 	nest *nestScratch
@@ -48,6 +44,11 @@ type ObjectDecoder struct {
 	// path is the chain of field names from the document root down to the value being decoded. It
 	// is only joined into a string when an error needs to name the value.
 	path []string
+
+	// scratch holds an unescaped string before it is copied into arena.
+	scratch []byte
+
+	src bytes.Reader
 }
 
 // maxInternedNames bounds ObjectDecoder's name table.
@@ -266,7 +267,8 @@ func (d *ObjectDecoder) decodeValue() (record.Value, error) {
 			return record.Value{}, listErr
 		}
 		return record.List(elements), nil
-	case jsontext.KindInvalid, jsontext.KindEndObject, jsontext.KindEndArray:
+	case jsontext.KindString, jsontext.KindInvalid, jsontext.KindEndObject, jsontext.KindEndArray:
+		// A string was already handled above by peeking, so reaching it here is unexpected too.
 		return record.Value{}, fmt.Errorf("field %q: %w: %v", d.fieldPath(), ErrUnexpectedToken, tok.Kind())
 	default:
 		return record.Value{}, fmt.Errorf("field %q: %w: %v", d.fieldPath(), ErrUnexpectedToken, tok.Kind())

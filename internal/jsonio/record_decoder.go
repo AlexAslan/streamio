@@ -25,13 +25,13 @@ type recordDecoder struct {
 	// br is this worker's read buffer, reused across every chunk it claims.
 	br *bufio.Reader
 
+	// json decodes one NDJSON line at a time into a canonical record.
+	json *ObjectDecoder
+
 	// arena and nest back every string value and nested object or array this decoder hands out
 	// for the current batch.
 	arena record.Arena
 	nest  nestScratch
-
-	// json decodes one NDJSON line at a time into a canonical record.
-	json *ObjectDecoder
 }
 
 // NewDecoder opens src as a stream of canonical records. Lines are parsed as JSON tokens rather

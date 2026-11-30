@@ -1,3 +1,4 @@
+//nolint:testpackage // uses the unexported recordDecoder wiring.
 package jsonio
 
 import (

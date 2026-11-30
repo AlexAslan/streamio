@@ -32,6 +32,25 @@ type benchMapRow struct {
 func BenchmarkRecordDecoder_DecodeAll(b *testing.B) {
 	const rowCount, batchSize = 20000, 512
 
+	scalarPath, mapPath := writeDecodeFixtures(b, rowCount)
+
+	for _, tc := range []struct{ name, path string }{{"scalar", scalarPath}, {"map", mapPath}} {
+		b.Run(tc.name, func(b *testing.B) {
+			src := openSource(b, tc.path)
+			cfg := options.New(options.WithBatchSize(batchSize), options.WithParallelWorkers(1))
+			batch := make([]record.Record, batchSize)
+
+			decodeAllBench(b, cfg, src, batch, rowCount)
+			b.ReportMetric(float64(rowCount), "rows/op")
+		})
+	}
+}
+
+// writeDecodeFixtures writes one scalar-column and one map-column Parquet file of rowCount rows
+// and returns their paths.
+func writeDecodeFixtures(b *testing.B, rowCount int) (string, string) {
+	b.Helper()
+
 	dir := b.TempDir()
 	scalarPath := filepath.Join(dir, "scalar.parquet")
 	scalars := make([]benchScalarRow, rowCount)
@@ -53,37 +72,36 @@ func BenchmarkRecordDecoder_DecodeAll(b *testing.B) {
 	}
 	writeParquetRows(b, mapPath, maps)
 
-	for _, tc := range []struct{ name, path string }{{"scalar", scalarPath}, {"map", mapPath}} {
-		b.Run(tc.name, func(b *testing.B) {
-			src := openSource(b, tc.path)
-			cfg := options.New(options.WithBatchSize(batchSize), options.WithParallelWorkers(1))
-			batch := make([]record.Record, batchSize)
+	return scalarPath, mapPath
+}
 
-			b.ReportAllocs()
-			for b.Loop() {
-				dec, err := parquetio.NewDecoder(cfg, src)
-				if err != nil {
-					b.Fatal(err)
-				}
-				rows := 0
-				for {
-					n, decErr := dec.DecodeNext(context.Background(), batch)
-					rows += n
-					if errors.Is(decErr, io.EOF) {
-						break
-					}
-					if decErr != nil {
-						b.Fatal(decErr)
-					}
-				}
-				if rows != rowCount {
-					b.Fatalf("decoded %d rows, want %d", rows, rowCount)
-				}
-				if err = dec.Close(); err != nil {
-					b.Fatal(err)
-				}
+// decodeAllBench decodes the whole source batch by batch once per benchmark iteration, checking
+// the row count each time.
+func decodeAllBench(b *testing.B, cfg options.Config, src options.Source, batch []record.Record, rowCount int) {
+	b.Helper()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		dec, err := parquetio.NewDecoder(cfg, src)
+		if err != nil {
+			b.Fatal(err)
+		}
+		rows := 0
+		for {
+			n, decErr := dec.DecodeNext(context.Background(), batch)
+			rows += n
+			if errors.Is(decErr, io.EOF) {
+				break
 			}
-			b.ReportMetric(float64(rowCount), "rows/op")
-		})
+			if decErr != nil {
+				b.Fatal(decErr)
+			}
+		}
+		if rows != rowCount {
+			b.Fatalf("decoded %d rows, want %d", rows, rowCount)
+		}
+		if err = dec.Close(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

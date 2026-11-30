@@ -15,9 +15,6 @@ import (
 
 // errFieldCountMismatch reports a row whose field count doesn't match the header (or, headerless,
 // the first row read), which fixes how many columns every row must have.
-// emptyField is the value of an empty CSV field: present, but with no bytes.
-var emptyField = []byte{}
-
 var errFieldCountMismatch = errors.New("csv: row has a different field count than the header")
 
 // recordDecoder decodes a disjoint share of s's byte-range chunks into canonical records, one per
@@ -34,11 +31,11 @@ type recordDecoder struct {
 	// rows reads the chunk this decoder currently owns, nil when it owns none.
 	rows *csvRowReader
 
-	// arena backs every field value this decoder hands out for the current batch.
-	arena record.Arena
-
 	// br is this worker's read buffer, reused across every chunk it claims.
 	br *bufio.Reader
+
+	// arena backs every field value this decoder hands out for the current batch.
+	arena record.Arena
 }
 
 // NewDecoder opens src as a stream of canonical records. NewDecoder does not take ownership of
@@ -165,7 +162,8 @@ func (d *recordDecoder) decodeRow(rec record.Record, fields []string) (record.Re
 
 	rec = rec.Reset()
 	for i, v := range fields {
-		value := emptyField
+		// An empty field is present but has no bytes; a zero-length literal needs no allocation.
+		value := []byte{}
 		if v != "" {
 			value = d.arena.CopyString(v)
 		}

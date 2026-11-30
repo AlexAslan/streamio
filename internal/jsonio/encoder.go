@@ -39,13 +39,13 @@ type encoder struct {
 	// encoding/json's own map decoding, resolve as last-value-wins).
 	opts []jsontext.Options
 
-	// buf is the render destination, reused across every record so it grows to the widest one once
-	// rather than per record. Each document is copied out of it before being returned.
-	buf bytes.Buffer
-
 	// scratch holds a number or date being formatted before it is written, so formatting one costs
 	// no allocation.
 	scratch []byte
+
+	// buf is the render destination, reused across every record so it grows to the widest one once
+	// rather than per record. Each document is copied out of it before being returned.
+	buf bytes.Buffer
 }
 
 // NewEncoder returns a JSON encoder for canonical records. cfg is unused; nothing about JSON
@@ -165,7 +165,6 @@ func (e *encoder) writeInt(v record.Value) error {
 // writeString writes b as a JSON string. The token only borrows b for the duration of the call, so
 // viewing the bytes as a string instead of copying them is safe.
 func (e *encoder) writeString(b []byte) error {
-	//nolint:gosec // The string never outlives this call and b is not mutated while it is live.
 	return e.enc.WriteToken(jsontext.String(unsafe.String(unsafe.SliceData(b), len(b))))
 }
 

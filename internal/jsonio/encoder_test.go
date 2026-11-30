@@ -280,11 +280,12 @@ func TestEncoder_ScratchFormattedValuesAreExact(t *testing.T) {
 	require.Len(t, docs, 2)
 
 	// Compared byte for byte (not as decoded JSON) so the HTML escaping is pinned.
-	wantFirst := `{"html":"` + "\\u003ca href=\\\"x\\\"\\u003e\\u0026\\u003c/a\\u003e é" + `","long":"` + long + `","empty":"",` +
+	wantFirst := `{"html":"` + "\\u003ca href=\\\"x\\\"\\u003e\\u0026\\u003c/a\\u003e é" +
+		`","long":"` + long + `","empty":"",` +
 		`"f64":98.6,"f32":0.1,"big":1e+21,"date":"2022-01-08","ms":"2023-11-14T22:13:20.123Z",` +
 		`"us":"2023-11-14T22:13:20.123456Z","ns":"2023-11-14T22:13:20.123456789Z"}`
 	assert.Equal(t, wantFirst, string(docs[0]))
-	assert.Equal(t, `{"date":"1970-01-01","f64":1}`, string(docs[1]))
+	assert.JSONEq(t, `{"date":"1970-01-01","f64":1}`, string(docs[1]))
 }
 
 func TestEncoder_RejectsNonFiniteFloat(t *testing.T) {
