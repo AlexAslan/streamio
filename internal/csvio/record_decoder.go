@@ -1,6 +1,7 @@
 package csvio
 
 import (
+	"bufio"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -29,6 +30,12 @@ type recordDecoder struct {
 
 	// rows reads the chunk this decoder currently owns, nil when it owns none.
 	rows *csvRowReader
+
+	// br is this worker's read buffer, reused across every chunk it claims.
+	br *bufio.Reader
+
+	// arena backs every field value this decoder hands out for the current batch.
+	arena record.Arena
 }
 
 // NewDecoder opens src as a stream of canonical records. NewDecoder does not take ownership of
@@ -48,6 +55,11 @@ func NewDecoder(cfg options.Config, src options.Source) (formatio.RecordDecoder,
 // newRecordDecoder builds one decode worker's decoder over s.
 func (s *sharedState) newRecordDecoder() *recordDecoder {
 	return &recordDecoder{s: s}
+}
+
+// BeginBatch releases the previous batch's field values so the next batch reuses their memory.
+func (d *recordDecoder) BeginBatch() {
+	d.arena.Reset()
 }
 
 // Split returns up to limit decoders over the same file, this one first, capped at the number of
@@ -128,18 +140,19 @@ func (d *recordDecoder) openNextChunk() (bool, error) {
 		return false, nil
 	}
 
-	rows, err := d.s.openChunkRows(chunkIdx, chunkStart)
+	rows, err := d.s.openChunkRows(chunkIdx, chunkStart, d.br)
 	if err != nil {
 		return false, fmt.Errorf("csv %s: chunk %d: %w", d.s.name, chunkIdx, err)
 	}
 
 	d.rows = rows
+	d.br = rows.br
 	return true, nil
 }
 
 // decodeRow refills rec from one already-parsed CSV/TSV row, one field per column, in header
 // order. fields is only valid until the next call to d.rows.next (csvRowReader sets ReuseRecord),
-// so each field is copied into rec rather than aliased.
+// so each field is copied into the batch's arena rather than aliased.
 func (d *recordDecoder) decodeRow(rec record.Record, fields []string) (record.Record, error) {
 	header := d.s.ensureHeader(len(fields))
 	if len(fields) != len(header) {
@@ -149,7 +162,12 @@ func (d *recordDecoder) decodeRow(rec record.Record, fields []string) (record.Re
 
 	rec = rec.Reset()
 	for i, v := range fields {
-		rec = rec.Append(header[i], record.Bytes([]byte(v)))
+		// An empty field is present but has no bytes; a zero-length literal needs no allocation.
+		value := []byte{}
+		if v != "" {
+			value = d.arena.CopyString(v)
+		}
+		rec = rec.Append(header[i], record.Bytes(value))
 	}
 	return rec, nil
 }
@@ -190,12 +208,13 @@ func (s *sharedState) ensureHeader(fieldCount int) []string {
 // otherwise have had to skip past.
 type csvRowReader struct {
 	r    *csv.Reader
-	stop int64 // InputOffset value past which no further row is claimed.
+	br   *bufio.Reader // the read buffer r drains, handed back so the decoder can reuse it.
+	stop int64         // InputOffset value past which no further row is claimed.
 }
 
 // openChunkRows opens a csvRowReader over chunk chunkIdx, starting at chunkStart.
-func (s *sharedState) openChunkRows(chunkIdx, chunkStart int64) (*csvRowReader, error) {
-	br, boundaryBytesRead, err := s.openChunkReader(chunkIdx, chunkStart)
+func (s *sharedState) openChunkRows(chunkIdx, chunkStart int64, reuse *bufio.Reader) (*csvRowReader, error) {
+	br, boundaryBytesRead, err := s.openChunkReader(chunkIdx, chunkStart, reuse)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +226,7 @@ func (s *sharedState) openChunkRows(chunkIdx, chunkStart int64) (*csvRowReader, 
 
 	return &csvRowReader{
 		r:    cr,
+		br:   br,
 		stop: int64(s.chunkSize) - boundaryBytesRead,
 	}, nil
 }

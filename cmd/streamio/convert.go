@@ -107,7 +107,7 @@ Parquet decode error always fail the run regardless of --max-row-errors.`,
 		"output compression: auto|none|gzip|zstd|xz|lz4|snappy|brotli (default auto: from --out's extension)")
 	cmd.Flags().IntVar(&flags.readBufferSize, "read-buffer-size", 0, "read buffer size in bytes (0 = default)")
 	cmd.Flags().IntVar(&flags.batchSize, "batch-size", 0, "documents batched per dispatch (0 = default)")
-	cmd.Flags().IntVar(&flags.workers, "workers", 0, "number of concurrent decode workers (0 = default)")
+	cmd.Flags().Var(newWorkersValue(&flags.workers), "workers", convertWorkersUsage)
 	cmd.Flags().IntVar(&flags.chunkSize, "chunk-size", 0, "NDJSON work-queue chunk size in bytes (0 = default)")
 	cmd.Flags().IntVar(&flags.maxOpenReaders, "max-open-readers", 0,
 		"max simultaneously open Parquet row-group readers (0 = default)")

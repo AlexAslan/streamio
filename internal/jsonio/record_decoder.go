@@ -1,6 +1,7 @@
 package jsonio
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -21,8 +22,16 @@ type recordDecoder struct {
 	// lines iterates the chunk this decoder currently owns, nil when it owns none.
 	lines *chunkLines
 
+	// br is this worker's read buffer, reused across every chunk it claims.
+	br *bufio.Reader
+
 	// json decodes one NDJSON line at a time into a canonical record.
 	json *ObjectDecoder
+
+	// arena and nest back every string value and nested object or array this decoder hands out
+	// for the current batch.
+	arena record.Arena
+	nest  nestScratch
 }
 
 // NewDecoder opens src as a stream of canonical records. Lines are parsed as JSON tokens rather
@@ -39,7 +48,22 @@ func NewDecoder(cfg options.Config, src options.Source) (formatio.RecordDecoder,
 // newRecordDecoder builds one decode worker's decoder over s, with its own scratch and no
 // ownership of the input file.
 func (s *sharedState) newRecordDecoder() *recordDecoder {
-	return &recordDecoder{s: s, json: NewObjectDecoder()}
+	d := &recordDecoder{s: s, json: NewObjectDecoder()}
+	d.wireScratch()
+	return d
+}
+
+// wireScratch points d's ObjectDecoder at the batch scratch d resets in BeginBatch.
+func (d *recordDecoder) wireScratch() {
+	d.json.arena = &d.arena
+	d.json.nest = &d.nest
+}
+
+// BeginBatch releases the previous batch's string values and nested values so the next batch reuses
+// their memory.
+func (d *recordDecoder) BeginBatch() {
+	d.arena.Reset()
+	d.nest.reset()
 }
 
 // Split returns up to limit decoders over the same file, this one first, capped at the number of
@@ -88,7 +112,7 @@ func (d *recordDecoder) DecodeNext(ctx context.Context, batch []record.Record) (
 			}
 		}
 
-		line, err := d.lines.next()
+		line, err := d.lines.nextBorrowed()
 		if errors.Is(err, io.EOF) {
 			d.lines = nil
 			continue
@@ -119,12 +143,13 @@ func (d *recordDecoder) openNextChunk() (bool, error) {
 		return false, nil
 	}
 
-	lines, err := d.s.openChunk(chunkIdx, chunkStart)
+	lines, err := d.s.openChunk(chunkIdx, chunkStart, d.br)
 	if err != nil {
 		return false, fmt.Errorf("ndjson %s: chunk %d: %w", d.s.name, chunkIdx, err)
 	}
 
 	d.lines = lines
+	d.br = lines.br
 	return true, nil
 }
 

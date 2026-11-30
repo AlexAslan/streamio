@@ -406,3 +406,33 @@ func TestArenaSteadyStateAllocatesNothing(t *testing.T) {
 		t.Errorf("Arena allocates %.1f times per run once warm, want 0", allocs)
 	}
 }
+
+func TestArenaCopyString(t *testing.T) {
+	var a record.Arena
+
+	first := a.CopyString("alpha")
+	empty := a.CopyString("")
+	second := a.CopyString("beta")
+	// Growth must not disturb earlier copies, and an append must not write into the arena.
+	_ = a.Alloc(1 << 12)
+
+	if string(first) != "alpha" || string(second) != "beta" || len(empty) != 0 {
+		t.Fatalf("copies wrong after growth: %q %q %q", first, empty, second)
+	}
+	if cap(first) != len(first) {
+		t.Errorf("cap(first) = %d, want %d", cap(first), len(first))
+	}
+
+	src := "0123456789abcdef"
+	for range 64 { // warm: size the backing array
+		a.CopyString(src)
+	}
+	if allocs := testing.AllocsPerRun(allocRuns, func() {
+		a.Reset()
+		for range 8 {
+			_ = a.CopyString(src)
+		}
+	}); allocs != 0 {
+		t.Errorf("CopyString allocates %.1f times per run once warm, want 0", allocs)
+	}
+}

@@ -150,6 +150,18 @@ differs:
   decoded records) because whether an item is one row or a whole batch is the encoder's choice.
   `DocumentsDispatched` increments only after the handler accepts a document.
 
+## Batch lifetime and reuse
+
+Decoders on the generic path hand out memory that belongs to the batch being filled: string values
+(`record.KindBytes`) and nested objects and arrays live in a per-worker `record.Arena` and scratch
+slabs, and a worker's field names are interned once. A decoder that does this implements the
+optional `formatio.BatchStarter` (`BeginBatch()`), which the pool calls once before filling each
+batch. `BeginBatch` ends the previous batch's records, so the encoder must already have rendered
+them; that holds because decode and encode run on the same worker. A stage that needs a value
+beyond its batch has to copy it (`Arena.Copy` or `Arena.CopyString`). Each worker also reuses one
+read buffer across every chunk it claims, instead of allocating one per chunk, which is why per-run
+allocation barely grows with file size.
+
 ## Profiling
 
 `ProfileFile` reuses the generic path rather than adding a per-format implementation: it opens the

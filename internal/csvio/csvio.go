@@ -134,14 +134,17 @@ func (s *sharedState) claimChunk() (int64, int64, bool) {
 // rejects with a parse error rather than silently returning misaligned or corrupted rows. This gap
 // is a "run WithParallelWorkers(1) for such files, or expect a decode error" limitation, not a
 // silent-data-corruption risk.
-func (s *sharedState) openChunkReader(chunkIdx, chunkStart int64) (*bufio.Reader, int64, error) {
+func (s *sharedState) openChunkReader(
+	chunkIdx, chunkStart int64,
+	reuse *bufio.Reader,
+) (*bufio.Reader, int64, error) {
 	if chunkIdx == 0 {
 		sr := io.NewSectionReader(s.f, chunkStart, s.size-chunkStart)
-		return bufio.NewReaderSize(sr, s.readBufferSize), 0, nil
+		return s.readerOver(reuse, sr, s.size-chunkStart), 0, nil
 	}
 
 	sr := io.NewSectionReader(s.f, chunkStart-1, s.size-(chunkStart-1))
-	br := bufio.NewReaderSize(sr, s.readBufferSize)
+	br := s.readerOver(reuse, sr, s.size-(chunkStart-1))
 
 	first, err := br.ReadByte()
 	if err != nil {
@@ -157,6 +160,16 @@ func (s *sharedState) openChunkReader(chunkIdx, chunkStart int64) (*bufio.Reader
 	}
 
 	return br, int64(len(discarded)), nil
+}
+
+// readerOver returns reuse repointed at sr, or a new reader sized to min(readBufferSize, length).
+func (s *sharedState) readerOver(reuse *bufio.Reader, sr io.Reader, length int64) *bufio.Reader {
+	if reuse != nil {
+		reuse.Reset(sr)
+		return reuse
+	}
+
+	return bufio.NewReaderSize(sr, int(min(int64(s.readBufferSize), length)))
 }
 
 // readHeaderLine reads the file's first logical CSV record as the header's column names, returning

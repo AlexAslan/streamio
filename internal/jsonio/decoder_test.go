@@ -1,9 +1,13 @@
 package jsonio_test
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio/internal/jsonio"
 	"github.com/AlexAslan/streamio/record"
@@ -237,4 +241,64 @@ func TestDecode_DeeplyNested(t *testing.T) {
 	if c, cOK := b.List[0].Map.Lookup("c"); !cOK || c.I64 != 1 {
 		t.Errorf("a.b[0].c = %+v, want KindInt64 1", c)
 	}
+}
+
+func TestObjectDecoder_EscapedNameAndEmptyString(t *testing.T) {
+	t.Parallel()
+
+	got := decodeOne(t, `{"a\"b":"","café":"x\ny","plain":""}`)
+
+	require.Len(t, got, 3)
+	assert.Equal(t, `a"b`, got[0].name)
+	assert.Equal(t, record.KindBytes, got[0].kind)
+	assert.Empty(t, got[0].str)
+	assert.Equal(t, "café", got[1].name)
+	assert.Equal(t, "x\ny", got[1].str)
+	assert.Equal(t, "plain", got[2].name)
+	assert.Empty(t, got[2].str)
+}
+
+func TestObjectDecoder_ManyDistinctNamesStayCorrect(t *testing.T) {
+	t.Parallel()
+
+	const fields = 5000 // past the decoder's name-table cap, so the overflow path is exercised.
+
+	var doc strings.Builder
+	doc.WriteByte('{')
+	for i := range fields {
+		if i > 0 {
+			doc.WriteByte(',')
+		}
+		fmt.Fprintf(&doc, `"k%d":%d`, i, i)
+	}
+	doc.WriteByte('}')
+
+	dec := jsonio.NewObjectDecoder()
+	var rec record.Record
+	for range 2 { // second pass hits the interned and uninterned names alike.
+		var err error
+		rec, err = dec.Decode(rec, []byte(doc.String()))
+		require.NoError(t, err)
+		require.Len(t, rec, fields)
+		for i, f := range rec {
+			require.Equal(t, fmt.Sprintf("k%d", i), f.Name)
+			require.Equal(t, int64(i), f.Value.I64)
+		}
+	}
+}
+
+func TestObjectDecoder_RejectsNonStringName(t *testing.T) {
+	t.Parallel()
+
+	_, err := jsonio.NewObjectDecoder().Decode(nil, []byte(`{1:2}`))
+	require.Error(t, err)
+}
+
+func TestObjectDecoder_NestedErrorNamesFullPath(t *testing.T) {
+	t.Parallel()
+
+	_, err := jsonio.NewObjectDecoder().Decode(nil, []byte(`{"a":{"b":[{"c":1e999}]}}`))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"a.b.c"`)
 }

@@ -99,7 +99,7 @@ a single worker; lower --chunk-size to spread a smaller file across workers.`,
 		"only profile these attributes and what is nested under them (comma-separated)")
 	cmd.Flags().IntVar(&flags.maxValueWidth, "max-value-width", defaultMaxValueWidth,
 		"truncate displayed values to this many characters")
-	cmd.Flags().IntVar(&flags.workers, "workers", 0, "number of concurrent decode workers (0 = default)")
+	cmd.Flags().Var(newWorkersValue(&flags.workers), "workers", workersUsage)
 	cmd.Flags().IntVar(&flags.batchSize, "batch-size", 0, "records decoded per batch (0 = default)")
 	cmd.Flags().IntVar(&flags.chunkSize, "chunk-size", 0, "NDJSON/CSV/TSV work-queue chunk size in bytes (0 = default)")
 	cmd.Flags().IntVar(&flags.maxOpenReader, "max-open-readers", 0,

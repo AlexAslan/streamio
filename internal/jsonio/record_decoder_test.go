@@ -9,6 +9,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/jsonio"
 	"github.com/AlexAslan/streamio/internal/options"
@@ -444,4 +447,57 @@ func TestNewDecoder_ContextCancellation(t *testing.T) {
 	if _, err := dec.DecodeNext(ctx, batch); !errors.Is(err, context.Canceled) {
 		t.Fatalf("DecodeNext error = %v, want context.Canceled", err)
 	}
+}
+
+// TestNewDecoder_LinesLongerThanReadBuffer checks lines that overflow the read buffer (so the
+// decoder must assemble them across several reads) still decode intact, with CRLF endings and an
+// unterminated final line.
+func TestNewDecoder_LinesLongerThanReadBuffer(t *testing.T) {
+	long := strings.Repeat("abcdefghij", 500) // 5000 bytes, far past the 16-byte buffer below.
+	path := writeTemp(t, `{"a":"`+long+"\"}\r\n{\"b\":1}\n\r\n"+`{"c":"`+long+`"}`)
+
+	for _, workers := range []int{1, 2} {
+		dec := openRecordDecoder(t, path, newConfig(workers, 64, 16))
+		got := mustDrainRecords(t, dec, 2)
+
+		require.Len(t, got, 3)
+		assert.Equal(t, "a", got[0][0].name)
+		assert.Equal(t, long, got[0][0].str)
+		assert.Equal(t, int64(1), got[1][0].i64)
+		assert.Equal(t, long, got[2][0].str)
+	}
+}
+
+// TestNewDecoder_BeginBatchReusesStringMemory checks string values stay intact across a whole batch
+// and that BeginBatch hands their memory to the next batch.
+func TestNewDecoder_BeginBatchReusesStringMemory(t *testing.T) {
+	path := writeTemp(t, "{\"s\":\"alpha\"}\n{\"s\":\"beta\"}\n{\"s\":\"gamma\"}\n{\"s\":\"delta\"}\n"+
+		"{\"s\":\"omega\"}\n{\"s\":\"sigma\"}\n")
+	dec := openRecordDecoder(t, path, newConfig(1, 0, 0))
+	starter, ok := dec.(formatio.BatchStarter)
+	require.True(t, ok, "the NDJSON record decoder should implement formatio.BatchStarter")
+
+	batch := make([]record.Record, 2)
+	next := func() {
+		starter.BeginBatch()
+		n, err := dec.DecodeNext(context.Background(), batch)
+		require.NoError(t, err)
+		require.Equal(t, 2, n)
+	}
+
+	next()
+	assert.Equal(t, "alpha", string(batch[0][0].Value.Str), "an earlier record must survive a later one")
+	assert.Equal(t, "beta", string(batch[1][0].Value.Str))
+
+	// The arena may grow while the first batch fills, leaving that batch's bytes in an older array;
+	// from the second batch on it has settled, so the third must land where the second did.
+	next()
+	assert.Equal(t, "gamma", string(batch[0][0].Value.Str))
+	assert.Equal(t, "delta", string(batch[1][0].Value.Str))
+	settled := &batch[0][0].Value.Str[0]
+
+	next()
+	assert.Equal(t, "omega", string(batch[0][0].Value.Str))
+	assert.Equal(t, "sigma", string(batch[1][0].Value.Str))
+	assert.Same(t, settled, &batch[0][0].Value.Str[0], "BeginBatch should reuse the arena's memory")
 }

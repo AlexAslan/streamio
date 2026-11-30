@@ -58,6 +58,12 @@ go test ./internal/options/... -bench=BenchmarkTransformRecord_RenameAndDrop -be
 
 ## CLI end-to-end
 
+Allocations per run are low because decoders and encoders reuse per-worker, per-batch memory (see
+[architecture.md](architecture.md#batch-lifetime-and-reuse)). Allocation is a
+small fraction of an allocation per row for CSV/TSV/Parquet/Arrow output (`json→csv` is about 0.004
+allocs/row at 10,000,000 rows). `json→json` still allocates about two per row, since it hands each
+line to the handler.
+
 ```
 go test ./cmd/streamio/... -bench=BenchmarkRunConvert -benchmem -run '^$'
 ```
@@ -66,59 +72,59 @@ go test ./cmd/streamio/... -bench=BenchmarkRunConvert -benchmem -run '^$'
 
 | in → out | ns/row | B/op | allocs/op |
 |---|---|---|---|
-| json→json | 156.3 | 35,042,328 | 40,106 |
-| json→parquet | 337.5 | 35,766,808 | 82,628 |
-| json→csv | 323.0 | 35,384,360 | 81,194 |
-| json→tsv | 332.8 | 35,386,360 | 81,203 |
-| json→arrow | 294.9 | 36,781,248 | 83,422 |
-| parquet→json | 281.4 | 3,982,648 | 83,317 |
-| parquet→parquet | 221.9 | 3,486,944 | 44,200 |
-| parquet→csv | 192.5 | 2,999,856 | 42,745 |
-| parquet→tsv | 192.3 | 3,023,544 | 42,738 |
-| parquet→arrow | 167.5 | 4,469,608 | 45,005 |
-| csv→json | 329.2 | 36,086,368 | 101,165 |
-| csv→parquet | 209.7 | 35,388,616 | 62,557 |
-| csv→csv | 179.9 | 35,067,776 | 61,202 |
-| csv→tsv | 177.9 | 35,067,264 | 61,198 |
-| csv→arrow | 177.2 | 36,579,152 | 63,779 |
-| tsv→json | 249.2 | 36,086,368 | 101,165 |
-| tsv→parquet | 205.3 | 35,390,536 | 62,564 |
-| tsv→csv | 178.2 | 35,069,776 | 61,212 |
-| tsv→tsv | 175.5 | 35,069,776 | 61,212 |
-| tsv→arrow | 160.3 | 36,579,728 | 63,783 |
-| arrow→json | 227.9 | 2,381,560 | 62,249 |
-| arrow→parquet | 176.1 | 1,902,080 | 23,710 |
-| arrow→csv | 165.6 | 1,521,112 | 22,280 |
-| arrow→tsv | 164.1 | 1,521,640 | 22,284 |
-| arrow→arrow | 125.7 | 2,919,816 | 24,522 |
+| json→json | 44.1 | 2,111,357 | 40,101 |
+| json→parquet | 324.4 | 1,763,108 | 2,787 |
+| json→csv | 315.4 | 1,432,802 | 1,214 |
+| json→tsv | 315.5 | 1,432,776 | 1,214 |
+| json→arrow | 285.4 | 2,830,828 | 3,445 |
+| parquet→json | 203.1 | 2,123,319 | 42,749 |
+| parquet→parquet | 171.1 | 1,565,133 | 4,361 |
+| parquet→csv | 168.2 | 1,256,356 | 2,793 |
+| parquet→tsv | 169.2 | 1,255,546 | 2,793 |
+| parquet→arrow | 143.5 | 2,696,414 | 5,047 |
+| csv→json | 211.8 | 2,470,276 | 61,173 |
+| csv→parquet | 186.5 | 1,731,651 | 22,726 |
+| csv→csv | 165.8 | 1,452,685 | 21,220 |
+| csv→tsv | 166.5 | 1,452,807 | 21,221 |
+| csv→arrow | 152.1 | 2,964,550 | 23,798 |
+| tsv→json | 215.6 | 2,470,241 | 61,173 |
+| tsv→parquet | 188.5 | 1,735,691 | 22,727 |
+| tsv→csv | 171.8 | 1,452,878 | 21,221 |
+| tsv→tsv | 171.8 | 1,452,785 | 21,221 |
+| tsv→arrow | 153.6 | 2,964,556 | 23,798 |
+| arrow→json | 223.3 | 2,383,214 | 62,239 |
+| arrow→parquet | 187.4 | 1,867,591 | 23,866 |
+| arrow→csv | 181.8 | 1,525,791 | 22,290 |
+| arrow→tsv | 180.2 | 1,525,830 | 22,290 |
+| arrow→arrow | 144.4 | 2,923,720 | 24,521 |
 
 **10,000,000 rows** (`BenchmarkRunConvert_LargeScale`, not run by default —
-`go test ./cmd/streamio/... -bench=BenchmarkRunConvert_LargeScale -benchmem -run '^$' -timeout=30m`):
+`go test ./cmd/streamio/... -bench=BenchmarkRunConvert_LargeScale -benchmem -run '^$' -timeout=30m`; median of 2 runs):
 
 | in → out | ns/row | B/op | allocs/op |
 |---|---|---|---|
-| json→json | 45.0 | 1,122,880,296 | 20,019,668 |
-| json→parquet | 316.5 | 1,321,332,016 | 40,345,223 |
-| json→csv | 331.6 | 1,286,628,248 | 40,040,242 |
-| json→tsv | 332.5 | 1,286,627,608 | 40,040,236 |
-| json→arrow | 279.6 | 2,026,530,088 | 40,622,222 |
-| parquet→json | 253.2 | 1,926,175,632 | 41,033,419 |
-| parquet→parquet | 187.4 | 1,257,725,800 | 20,876,320 |
-| parquet→csv | 203.7 | 1,396,538,120 | 21,052,446 |
-| parquet→tsv | 201.8 | 1,396,388,472 | 21,052,324 |
-| parquet→arrow | 147.8 | 1,963,416,328 | 21,153,902 |
-| csv→json | 241.7 | 1,428,549,464 | 50,020,717 |
-| csv→parquet | 193.9 | 895,966,944 | 30,324,501 |
-| csv→csv | 183.4 | 872,458,056 | 30,040,261 |
-| csv→tsv | 183.7 | 872,458,008 | 30,040,260 |
-| csv→arrow | 142.3 | 1,737,589,880 | 30,722,241 |
-| tsv→json | 241.4 | 1,428,549,208 | 50,020,713 |
-| tsv→parquet | 194.1 | 895,503,304 | 30,324,350 |
-| tsv→csv | 185.0 | 872,458,712 | 30,040,260 |
-| tsv→tsv | 183.3 | 872,457,736 | 30,040,258 |
-| tsv→arrow | 144.3 | 1,737,590,072 | 30,722,244 |
-| arrow→json | 234.3 | 1,176,534,880 | 30,290,728 |
-| arrow→parquet | 161.2 | 663,929,072 | 10,617,681 |
-| arrow→csv | 175.7 | 621,880,032 | 10,310,231 |
-| arrow→tsv | 176.6 | 621,878,384 | 10,310,214 |
-| arrow→arrow | 133.3 | 1,361,788,664 | 10,892,279 |
+| json→json | 42.4 | 787,339,288 | 20,019,651 |
+| json→parquet | 302.0 | 265,599,996 | 384,382 |
+| json→csv | 321.9 | 232,791,744 | 40,240 |
+| json→tsv | 321.7 | 232,793,596 | 40,243 |
+| json→arrow | 274.9 | 972,716,000 | 622,234 |
+| parquet→json | 203.3 | 1,038,256,832 | 20,553,122 |
+| parquet→parquet | 155.7 | 536,832,856 | 916,919 |
+| parquet→csv | 164.2 | 508,384,316 | 572,585 |
+| parquet→tsv | 166.2 | 508,426,548 | 572,607 |
+| parquet→arrow | 124.3 | 1,244,601,332 | 1,155,291 |
+| csv→json | 192.2 | 1,020,897,328 | 30,020,734 |
+| csv→parquet | 163.9 | 487,595,492 | 10,364,034 |
+| csv→csv | 155.6 | 464,804,432 | 10,040,271 |
+| csv→tsv | 156.1 | 464,805,080 | 10,040,273 |
+| csv→arrow | 121.7 | 1,329,987,488 | 10,722,265 |
+| tsv→json | 193.1 | 1,020,898,064 | 30,020,734 |
+| tsv→parquet | 164.2 | 487,639,348 | 10,364,030 |
+| tsv→csv | 156.3 | 464,805,136 | 10,040,274 |
+| tsv→tsv | 155.1 | 464,804,672 | 10,040,271 |
+| tsv→arrow | 123.8 | 1,329,987,536 | 10,722,266 |
+| arrow→json | 213.8 | 1,176,537,404 | 30,290,689 |
+| arrow→parquet | 163.2 | 663,719,896 | 10,657,538 |
+| arrow→csv | 174.5 | 621,884,760 | 10,310,231 |
+| arrow→tsv | 174.2 | 621,883,464 | 10,310,218 |
+| arrow→arrow | 140.8 | 1,361,794,304 | 10,892,281 |

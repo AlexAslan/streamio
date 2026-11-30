@@ -3,10 +3,14 @@ package parquetio_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/parquetio"
@@ -573,5 +577,36 @@ func TestNewDecoder_EmptyBatch(t *testing.T) {
 	}
 	if got := len(mustDrain(t, dec, 8)); got != 10 {
 		t.Errorf("decoded %d rows after an empty batch, want 10", got)
+	}
+}
+
+// TestNewDecoder_MapWithMoreDistinctKeysThanTheInternTable checks map keys stay correct once the
+// decoder stops interning new ones, and stay correct when later rows repeat them.
+func TestNewDecoder_MapWithMoreDistinctKeysThanTheInternTable(t *testing.T) {
+	const keys = 5000 // past the decoder's key-table cap.
+
+	attrs := make(map[string]string, keys)
+	for i := range keys {
+		attrs[fmt.Sprintf("key-%05d", i)] = fmt.Sprintf("v%d", i)
+	}
+	path := filepath.Join(t.TempDir(), "keys.parquet")
+	writeParquetRows(t, path, []testRowWithMap{{Name: "a", Attributes: attrs}, {Name: "b", Attributes: attrs}})
+
+	dec, err := parquetio.NewDecoder(newConfig(8, 1), openSource(t, path))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = dec.Close() })
+
+	rows, err := drainDecoder(dec, 8)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+
+	for _, row := range rows {
+		entries := row["attributes"].Map
+		require.Len(t, entries, keys)
+		got := make(map[string]string, keys)
+		for _, e := range entries {
+			got[e.Name] = string(e.Value.Str)
+		}
+		assert.Equal(t, attrs, got)
 	}
 }
