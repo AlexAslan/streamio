@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	parquetgo "github.com/AlexAslan/parquet-go"
+	parquetgo "github.com/parquet-go/parquet-go"
 
 	"github.com/AlexAslan/streamio"
 )

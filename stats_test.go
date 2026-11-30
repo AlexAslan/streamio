@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	parquetgo "github.com/AlexAslan/parquet-go"
+	parquetgo "github.com/parquet-go/parquet-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
