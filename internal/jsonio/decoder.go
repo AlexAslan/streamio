@@ -27,11 +27,19 @@ var (
 type ObjectDecoder struct {
 	dec *jsontext.Decoder
 	src bytes.Reader
+
+	// names interns field names, so a name seen before costs a map lookup instead of a string
+	// allocation. It is capped at maxInternedNames so a stream of distinct keys can't grow it
+	// without bound.
+	names map[string]string
 }
+
+// maxInternedNames bounds ObjectDecoder's name table.
+const maxInternedNames = 4096
 
 // NewObjectDecoder returns a reusable flat-object JSON decoder.
 func NewObjectDecoder() *ObjectDecoder {
-	d := &ObjectDecoder{}
+	d := &ObjectDecoder{names: make(map[string]string)}
 	d.dec = jsontext.NewDecoder(&d.src)
 	return d
 }
@@ -68,18 +76,21 @@ func (d *ObjectDecoder) Decode(rec record.Record, doc []byte) (record.Record, er
 // location (e.g. "attributes.retries") rather than just its bare name.
 func (d *ObjectDecoder) decodeObjectBody(rec record.Record, path string) (record.Record, error) {
 	for {
-		name, nameErr := d.dec.ReadToken()
-		if nameErr != nil {
-			return rec, nameErr
-		}
-		if name.Kind() == jsontext.KindEndObject {
-			return rec, nil
-		}
-		if name.Kind() != jsontext.KindString {
+		if d.dec.PeekKind() != '"' {
+			name, nameErr := d.dec.ReadToken()
+			if nameErr != nil {
+				return rec, nameErr
+			}
+			if name.Kind() == jsontext.KindEndObject {
+				return rec, nil
+			}
 			return rec, fmt.Errorf("%w: object name is %v", ErrUnexpectedToken, name.Kind())
 		}
 
-		field := name.String()
+		field, nameErr := d.readName()
+		if nameErr != nil {
+			return rec, nameErr
+		}
 		v, err := d.decodeValue(fieldPath(path, field))
 		if err != nil {
 			return rec, err
@@ -109,6 +120,14 @@ func (d *ObjectDecoder) decodeListBody(path string) ([]record.Value, error) {
 // decodeValue reads one complete JSON value — scalar, nested object, or nested array — at the
 // decoder's current position. path names the value's location, used only in error messages.
 func (d *ObjectDecoder) decodeValue(path string) (record.Value, error) {
+	if d.dec.PeekKind() == '"' {
+		str, err := d.readString()
+		if err != nil {
+			return record.Value{}, fmt.Errorf("field %q: %w", path, err)
+		}
+		return record.Bytes(str), nil
+	}
+
 	tok, err := d.dec.ReadToken()
 	if err != nil {
 		return record.Value{}, fmt.Errorf("field %q: %w", path, err)
@@ -119,11 +138,6 @@ func (d *ObjectDecoder) decodeValue(path string) (record.Value, error) {
 		return record.Null(), nil
 	case jsontext.KindTrue, jsontext.KindFalse:
 		return record.Bool(tok.Bool()), nil
-	case jsontext.KindString:
-		// tok.String() is the only exported string accessor jsontext.Token offers; it already
-		// copies once internally, and there is no exported raw-bytes/zero-copy accessor to avoid
-		// the second copy from the []byte conversion, so this stays a two-allocation path.
-		return record.Bytes([]byte(tok.String())), nil
 	case jsontext.KindNumber:
 		return numberFromToken(path, tok)
 	case jsontext.KindBeginObject:
@@ -143,6 +157,52 @@ func (d *ObjectDecoder) decodeValue(path string) (record.Value, error) {
 	default:
 		return record.Value{}, fmt.Errorf("field %q: %w: %v", path, ErrUnexpectedToken, tok.Kind())
 	}
+}
+
+// readName reads the next object name as a string, interning it. The next token must be a string.
+func (d *ObjectDecoder) readName() (string, error) {
+	raw, err := d.dec.ReadValue()
+	if err != nil {
+		return "", err
+	}
+
+	body := raw[1 : len(raw)-1]
+	if bytes.IndexByte(body, '\\') >= 0 {
+		// An escaped name is rare; unquote it into a scratch value and intern the result.
+		unquoted, unquoteErr := jsontext.AppendUnquote(nil, raw)
+		if unquoteErr != nil {
+			return "", unquoteErr
+		}
+		body = unquoted
+	}
+
+	if name, ok := d.names[string(body)]; ok {
+		return name, nil
+	}
+
+	name := string(body)
+	if len(d.names) < maxInternedNames {
+		d.names[name] = name
+	}
+	return name, nil
+}
+
+// readString reads the next JSON string into a freshly allocated byte slice, unescaping it only
+// when it contains an escape. The next token must be a string.
+func (d *ObjectDecoder) readString() ([]byte, error) {
+	raw, err := d.dec.ReadValue()
+	if err != nil {
+		return nil, err
+	}
+
+	body := raw[1 : len(raw)-1]
+	if bytes.IndexByte(body, '\\') >= 0 {
+		return jsontext.AppendUnquote(make([]byte, 0, len(body)), raw)
+	}
+	if len(body) == 0 {
+		return []byte{}, nil
+	}
+	return append([]byte(nil), body...), nil
 }
 
 // numberFromToken classifies a JSON number token. It's read as an int64 when it is one, since that
