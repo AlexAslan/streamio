@@ -297,3 +297,32 @@ func TestEncoder_RejectsNonFiniteFloat(t *testing.T) {
 
 	require.ErrorIs(t, err, jsonio.ErrNonFinite)
 }
+
+func TestEncoder_DocumentsDoNotShareOrOverwriteEachOther(t *testing.T) {
+	t.Parallel()
+
+	enc, err := jsonio.NewEncoder(options.Config{})
+	require.NoError(t, err)
+
+	first, err := enc.EncodeBatch([]record.Record{
+		record.Record{}.Append("a", record.Int64(1, record.SemanticNone)),
+		record.Record{}.Append("b", record.Int64(2, record.SemanticNone)),
+	})
+	require.NoError(t, err)
+	require.Equal(t, `{"a":1}`, string(first[0]))
+	require.Equal(t, `{"b":2}`, string(first[1]))
+
+	// Growing one document must not write into its neighbour.
+	_ = append(first[0], "XXXXXXXX"...)
+	assert.Equal(t, `{"b":2}`, string(first[1]))
+
+	// A later batch must not overwrite documents an earlier one returned: sinks may retain them.
+	second, err := enc.EncodeBatch([]record.Record{
+		record.Record{}.Append("c", record.Int64(3, record.SemanticNone)),
+		record.Record{}.Append("d", record.Int64(4, record.SemanticNone)),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `{"c":3}`, string(second[0]))
+	assert.Equal(t, `{"a":1}`, string(first[0]))
+	assert.Equal(t, `{"b":2}`, string(first[1]))
+}
