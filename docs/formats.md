@@ -40,7 +40,8 @@ row groups:  [ RG0 ][ RG1 ][ RG2 ][ RG3 ][ RG4 ][ RG5 ]
 ```
 
 - **Record decoding** (`parquetio.NewDecoder`): reads each row group's rows into a reused
-  `parquetgo.Row` buffer, classifying every column value — `Map(String,String)`, timestamps, dates,
+  `parquetgo.Row` buffer (backing arrays kept between batches, `Map(String,String)` keys
+  interned), classifying every column value — `Map(String,String)`, timestamps, dates,
   unsigned integers — via schema metadata built once per file. Implements
   `formatio.SplittableRecordDecoder`, capped at the row-group count.
 - **Raw passthrough** (`parquetio.NewRawSource`): re-frames each claimed row group as a standalone
@@ -108,5 +109,5 @@ call, keeping peak memory bounded to one batch's encoded size.
 
 `internal/csvio` implements CSV and TSV in one package, parameterized by delimiter. Chunking mirrors
 NDJSON's. `csvio.NewRawSource` dispatches one row per document; `csvio.NewDecoder` decodes every
-field as `record.KindBytes` — CSV has no type system of its own. `csvio.NewEncoder` renders one
+field as `record.KindBytes`, backed by a per-batch arena — CSV has no type system of its own. `csvio.NewEncoder` renders one
 document per batch, rejecting `record.KindMap`/`record.KindList` like the Parquet encoder.

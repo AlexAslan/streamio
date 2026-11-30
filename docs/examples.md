@@ -423,6 +423,11 @@ top values of country:
 A file smaller than one chunk (32 MiB by default) is read by a single worker whatever `--workers`
 says; lower `--chunk-size` to spread a smaller file across workers.
 
+`--workers auto` uses one worker per CPU. It is opt-in: the default is one worker. Above one
+worker, `convert` to JSON no longer writes rows in input order, and CPU time rises along with the
+speedup (about 2x the CPU for about 3.7x less wall time on a Parquet-to-JSON conversion). Parquet,
+Arrow and CSV/TSV output always use one worker.
+
 ## 5. Bad rows
 
 By default the first malformed row fails the run. `--max-row-errors N` skips up to N and carries on.

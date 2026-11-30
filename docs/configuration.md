@@ -9,7 +9,7 @@
 | `WithTransforms(rules...)` | none | Declarative rename/drop path transforms. Configuring any makes a same-format conversion decode and re-encode instead of streaming raw bytes, so the rules always apply. Dotted paths address nested map entries. |
 | `WithParallelWorkers(n)` | `1` | Decode workers; also sizes the dispatch pool. |
 | `WithChunkSize(n)` | 32 MiB | NDJSON/CSV/TSV byte-range chunk size. |
-| `WithReadBufferSize(n)` | 32 MiB | NDJSON/CSV/TSV `bufio.Reader` size, capped to `ChunkSize`. |
+| `WithReadBufferSize(n)` | 32 MiB | NDJSON/CSV/TSV `bufio.Reader` size, capped to `ChunkSize`. Each decode worker allocates one and reuses it for every chunk it claims. |
 | `WithBatchSize(n)` | 512 | Documents per dispatch send. For Parquet/CSV/TSV/Arrow output, rows per synthesized document. |
 | `WithMaxOpenReaders(n)` | `Workers` | Caps simultaneously-open Parquet row-group readers. |
 | `WithCSVDelimiter(r)` | `,` for CSV, `\t` for TSV | Field delimiter for CSV/TSV input and output. |
