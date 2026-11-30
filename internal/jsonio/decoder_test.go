@@ -293,3 +293,12 @@ func TestObjectDecoder_RejectsNonStringName(t *testing.T) {
 	_, err := jsonio.NewObjectDecoder().Decode(nil, []byte(`{1:2}`))
 	require.Error(t, err)
 }
+
+func TestObjectDecoder_NestedErrorNamesFullPath(t *testing.T) {
+	t.Parallel()
+
+	_, err := jsonio.NewObjectDecoder().Decode(nil, []byte(`{"a":{"b":[{"c":1e999}]}}`))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"a.b.c"`)
+}

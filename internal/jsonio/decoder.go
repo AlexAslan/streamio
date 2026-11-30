@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/AlexAslan/streamio/record"
 )
@@ -32,6 +33,10 @@ type ObjectDecoder struct {
 	// allocation. It is capped at maxInternedNames so a stream of distinct keys can't grow it
 	// without bound.
 	names map[string]string
+
+	// path is the chain of field names from the document root down to the value being decoded. It
+	// is only joined into a string when an error needs to name the value.
+	path []string
 }
 
 // maxInternedNames bounds ObjectDecoder's name table.
@@ -49,6 +54,7 @@ func NewObjectDecoder() *ObjectDecoder {
 // rejected, to whatever depth the document actually has.
 func (d *ObjectDecoder) Decode(rec record.Record, doc []byte) (record.Record, error) {
 	rec = rec.Reset()
+	d.path = d.path[:0]
 	d.src.Reset(doc)
 	d.dec.Reset(&d.src)
 
@@ -60,7 +66,7 @@ func (d *ObjectDecoder) Decode(rec record.Record, doc []byte) (record.Record, er
 		return rec, fmt.Errorf("%w: starts with %v", ErrNotObject, open.Kind())
 	}
 
-	rec, err = d.decodeObjectBody(rec, "")
+	rec, err = d.decodeObjectBody(rec)
 	if err != nil {
 		return rec, err
 	}
@@ -72,9 +78,8 @@ func (d *ObjectDecoder) Decode(rec record.Record, doc []byte) (record.Record, er
 }
 
 // decodeObjectBody reads name/value pairs until the object's closing brace, appending each as a
-// field of rec. path names the object itself, for error messages naming a nested field's full
-// location (e.g. "attributes.retries") rather than just its bare name.
-func (d *ObjectDecoder) decodeObjectBody(rec record.Record, path string) (record.Record, error) {
+// field of rec.
+func (d *ObjectDecoder) decodeObjectBody(rec record.Record) (record.Record, error) {
 	for {
 		if d.dec.PeekKind() != '"' {
 			name, nameErr := d.dec.ReadToken()
@@ -91,17 +96,18 @@ func (d *ObjectDecoder) decodeObjectBody(rec record.Record, path string) (record
 		if nameErr != nil {
 			return rec, nameErr
 		}
-		v, err := d.decodeValue(fieldPath(path, field))
+		d.path = append(d.path, field)
+		v, err := d.decodeValue()
 		if err != nil {
 			return rec, err
 		}
+		d.path = d.path[:len(d.path)-1]
 		rec = rec.Append(field, v)
 	}
 }
 
-// decodeListBody reads elements until the array's closing bracket, returning them in order. path
-// names the array itself, for error messages naming a nested element's location.
-func (d *ObjectDecoder) decodeListBody(path string) ([]record.Value, error) {
+// decodeListBody reads elements until the array's closing bracket, returning them in order.
+func (d *ObjectDecoder) decodeListBody() ([]record.Value, error) {
 	var elements []record.Value
 	for {
 		if d.dec.PeekKind() == ']' {
@@ -109,7 +115,7 @@ func (d *ObjectDecoder) decodeListBody(path string) ([]record.Value, error) {
 			return elements, closeErr
 		}
 
-		v, err := d.decodeValue(path)
+		v, err := d.decodeValue()
 		if err != nil {
 			return nil, err
 		}
@@ -118,19 +124,19 @@ func (d *ObjectDecoder) decodeListBody(path string) ([]record.Value, error) {
 }
 
 // decodeValue reads one complete JSON value — scalar, nested object, or nested array — at the
-// decoder's current position. path names the value's location, used only in error messages.
-func (d *ObjectDecoder) decodeValue(path string) (record.Value, error) {
+// decoder's current position; d.path names its location for error messages.
+func (d *ObjectDecoder) decodeValue() (record.Value, error) {
 	if d.dec.PeekKind() == '"' {
 		str, err := d.readString()
 		if err != nil {
-			return record.Value{}, fmt.Errorf("field %q: %w", path, err)
+			return record.Value{}, fmt.Errorf("field %q: %w", d.fieldPath(), err)
 		}
 		return record.Bytes(str), nil
 	}
 
 	tok, err := d.dec.ReadToken()
 	if err != nil {
-		return record.Value{}, fmt.Errorf("field %q: %w", path, err)
+		return record.Value{}, fmt.Errorf("field %q: %w", d.fieldPath(), err)
 	}
 
 	switch tok.Kind() {
@@ -139,23 +145,23 @@ func (d *ObjectDecoder) decodeValue(path string) (record.Value, error) {
 	case jsontext.KindTrue, jsontext.KindFalse:
 		return record.Bool(tok.Bool()), nil
 	case jsontext.KindNumber:
-		return numberFromToken(path, tok)
+		return d.numberFromToken(tok)
 	case jsontext.KindBeginObject:
-		nested, nestedErr := d.decodeObjectBody(nil, path)
+		nested, nestedErr := d.decodeObjectBody(nil)
 		if nestedErr != nil {
 			return record.Value{}, nestedErr
 		}
 		return record.Map(nested), nil
 	case jsontext.KindBeginArray:
-		elements, listErr := d.decodeListBody(path)
+		elements, listErr := d.decodeListBody()
 		if listErr != nil {
 			return record.Value{}, listErr
 		}
 		return record.List(elements), nil
 	case jsontext.KindInvalid, jsontext.KindEndObject, jsontext.KindEndArray:
-		return record.Value{}, fmt.Errorf("field %q: %w: %v", path, ErrUnexpectedToken, tok.Kind())
+		return record.Value{}, fmt.Errorf("field %q: %w: %v", d.fieldPath(), ErrUnexpectedToken, tok.Kind())
 	default:
-		return record.Value{}, fmt.Errorf("field %q: %w: %v", path, ErrUnexpectedToken, tok.Kind())
+		return record.Value{}, fmt.Errorf("field %q: %w: %v", d.fieldPath(), ErrUnexpectedToken, tok.Kind())
 	}
 }
 
@@ -208,22 +214,19 @@ func (d *ObjectDecoder) readString() ([]byte, error) {
 // numberFromToken classifies a JSON number token. It's read as an int64 when it is one, since that
 // is what the vast majority of NDJSON fields are and it avoids a lossy float round trip, and as a
 // float64 otherwise — a fraction, an exponent, or a magnitude past int64.
-func numberFromToken(path string, tok jsontext.Token) (record.Value, error) {
+func (d *ObjectDecoder) numberFromToken(tok jsontext.Token) (record.Value, error) {
 	if i, err := tok.Int(); err == nil {
 		return record.Int64(i, record.SemanticNone), nil
 	}
 	f, err := tok.Float()
 	if err != nil {
-		return record.Value{}, fmt.Errorf("field %q: %w: %w", path, ErrUnexpectedToken, err)
+		return record.Value{}, fmt.Errorf("field %q: %w: %w", d.fieldPath(), ErrUnexpectedToken, err)
 	}
 	return record.Float64(f), nil
 }
 
-// fieldPath appends field to path, dot-joined, for a nested field's error-message location. An
-// empty path (the document's own top-level fields) yields just field, with no leading dot.
-func fieldPath(path, field string) string {
-	if path == "" {
-		return field
-	}
-	return path + "." + field
+// fieldPath returns the dot-joined path to the value being decoded, for an error message. The
+// document's own top level is the empty string.
+func (d *ObjectDecoder) fieldPath() string {
+	return strings.Join(d.path, ".")
 }
