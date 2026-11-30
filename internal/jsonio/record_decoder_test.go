@@ -9,6 +9,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/jsonio"
 	"github.com/AlexAslan/streamio/internal/options"
@@ -443,5 +446,24 @@ func TestNewDecoder_ContextCancellation(t *testing.T) {
 	batch := make([]record.Record, 8)
 	if _, err := dec.DecodeNext(ctx, batch); !errors.Is(err, context.Canceled) {
 		t.Fatalf("DecodeNext error = %v, want context.Canceled", err)
+	}
+}
+
+// TestNewDecoder_LinesLongerThanReadBuffer checks lines that overflow the read buffer (so the
+// decoder must assemble them across several reads) still decode intact, with CRLF endings and an
+// unterminated final line.
+func TestNewDecoder_LinesLongerThanReadBuffer(t *testing.T) {
+	long := strings.Repeat("abcdefghij", 500) // 5000 bytes, far past the 16-byte buffer below.
+	path := writeTemp(t, `{"a":"`+long+"\"}\r\n{\"b\":1}\n\r\n"+`{"c":"`+long+`"}`)
+
+	for _, workers := range []int{1, 2} {
+		dec := openRecordDecoder(t, path, newConfig(workers, 64, 16))
+		got := mustDrainRecords(t, dec, 2)
+
+		require.Len(t, got, 3)
+		assert.Equal(t, "a", got[0][0].name)
+		assert.Equal(t, long, got[0][0].str)
+		assert.Equal(t, int64(1), got[1][0].i64)
+		assert.Equal(t, long, got[2][0].str)
 	}
 }

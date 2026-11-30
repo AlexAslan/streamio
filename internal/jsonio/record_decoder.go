@@ -92,7 +92,7 @@ func (d *recordDecoder) DecodeNext(ctx context.Context, batch []record.Record) (
 			}
 		}
 
-		line, err := d.lines.next()
+		line, err := d.lines.nextBorrowed()
 		if errors.Is(err, io.EOF) {
 			d.lines = nil
 			continue
