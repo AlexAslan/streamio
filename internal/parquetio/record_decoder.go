@@ -172,9 +172,13 @@ func (d *recordDecoder) readOpenRowGroup(batch []record.Record) (int, error) {
 // releaseRows drops the previous call's references to the row-group reader's page buffers, now
 // that the caller has finished with the batch built from them. It can't happen any earlier: the
 // records handed out reference those pages directly rather than copying out of them.
+//
+// Each row is cleared rather than set to nil so its backing array survives: ReadRows refills a row
+// with row[:0] and append, and a nil row would regrow from empty on every row of every batch.
 func (d *recordDecoder) releaseRows() {
 	for i := range d.rows[:d.held] {
-		d.rows[i] = nil
+		clear(d.rows[i])
+		d.rows[i] = d.rows[i][:0]
 	}
 	d.held = 0
 }
