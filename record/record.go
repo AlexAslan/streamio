@@ -306,6 +306,14 @@ func (a *Arena) Copy(b []byte) []byte {
 	return a.buf[start:len(a.buf):len(a.buf)]
 }
 
+// CopyString copies s into the arena and returns the arena's copy, without the intermediate
+// []byte conversion Copy([]byte(s)) would allocate.
+func (a *Arena) CopyString(s string) []byte {
+	start := len(a.buf)
+	a.buf = append(a.buf, s...)
+	return a.buf[start:len(a.buf):len(a.buf)]
+}
+
 // Alloc returns n zeroed bytes from the arena, valid until the next Reset.
 func (a *Arena) Alloc(n int) []byte {
 	// Growing may move the arena's backing array. Slices handed out earlier keep pointing at the

@@ -15,6 +15,9 @@ import (
 
 // errFieldCountMismatch reports a row whose field count doesn't match the header (or, headerless,
 // the first row read), which fixes how many columns every row must have.
+// emptyField is the value of an empty CSV field: present, but with no bytes.
+var emptyField = []byte{}
+
 var errFieldCountMismatch = errors.New("csv: row has a different field count than the header")
 
 // recordDecoder decodes a disjoint share of s's byte-range chunks into canonical records, one per
@@ -30,6 +33,9 @@ type recordDecoder struct {
 
 	// rows reads the chunk this decoder currently owns, nil when it owns none.
 	rows *csvRowReader
+
+	// arena backs every field value this decoder hands out for the current batch.
+	arena record.Arena
 
 	// br is this worker's read buffer, reused across every chunk it claims.
 	br *bufio.Reader
@@ -52,6 +58,11 @@ func NewDecoder(cfg options.Config, src options.Source) (formatio.RecordDecoder,
 // newRecordDecoder builds one decode worker's decoder over s.
 func (s *sharedState) newRecordDecoder() *recordDecoder {
 	return &recordDecoder{s: s}
+}
+
+// BeginBatch releases the previous batch's field values so the next batch reuses their memory.
+func (d *recordDecoder) BeginBatch() {
+	d.arena.Reset()
 }
 
 // Split returns up to limit decoders over the same file, this one first, capped at the number of
@@ -144,7 +155,7 @@ func (d *recordDecoder) openNextChunk() (bool, error) {
 
 // decodeRow refills rec from one already-parsed CSV/TSV row, one field per column, in header
 // order. fields is only valid until the next call to d.rows.next (csvRowReader sets ReuseRecord),
-// so each field is copied into rec rather than aliased.
+// so each field is copied into the batch's arena rather than aliased.
 func (d *recordDecoder) decodeRow(rec record.Record, fields []string) (record.Record, error) {
 	header := d.s.ensureHeader(len(fields))
 	if len(fields) != len(header) {
@@ -154,7 +165,11 @@ func (d *recordDecoder) decodeRow(rec record.Record, fields []string) (record.Re
 
 	rec = rec.Reset()
 	for i, v := range fields {
-		rec = rec.Append(header[i], record.Bytes([]byte(v)))
+		value := emptyField
+		if v != "" {
+			value = d.arena.CopyString(v)
+		}
+		rec = rec.Append(header[i], record.Bytes(value))
 	}
 	return rec, nil
 }

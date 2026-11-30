@@ -479,3 +479,47 @@ func TestNewDecoder_QuotedNewlineAtChunkBoundaryErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestNewDecoder_BatchFieldsStayIntactAndEmptyFieldsSurvive checks field values stay correct across
+// a whole batch (a later row must not overwrite an earlier one), across a BeginBatch that reuses
+// the arena, and that an empty field stays a present, empty value.
+func TestNewDecoder_BatchFieldsStayIntactAndEmptyFieldsSurvive(t *testing.T) {
+	path := writeCSVFile(t, "a,b,c\nalpha,,gamma\nbeta,x,\ndelta,y,zeta\nomega,z,sigma\n")
+	dec := openRecordDecoder(t, path, newConfig(1, 0, ',', true))
+	starter, ok := dec.(formatio.BatchStarter)
+	if !ok {
+		t.Fatal("the CSV record decoder should implement formatio.BatchStarter")
+	}
+
+	fields := func(rec record.Record) []string {
+		out := make([]string, len(rec))
+		for i, f := range rec {
+			if f.Value.Kind != record.KindBytes {
+				t.Fatalf("field %s has kind %v, want bytes", f.Name, f.Value.Kind)
+			}
+			out[i] = string(f.Value.Str)
+		}
+		return out
+	}
+
+	batch := make([]record.Record, 2)
+	want := [][][]string{
+		{{"alpha", "", "gamma"}, {"beta", "x", ""}},
+		{{"delta", "y", "zeta"}, {"omega", "z", "sigma"}},
+	}
+	for round, rows := range want {
+		starter.BeginBatch()
+		n, err := dec.DecodeNext(context.Background(), batch)
+		if err != nil || n != 2 {
+			t.Fatalf("round %d: DecodeNext = %d, %v", round, n, err)
+		}
+		for i, row := range rows {
+			got := fields(batch[i])
+			for j := range row {
+				if got[j] != row[j] {
+					t.Errorf("round %d row %d field %d = %q, want %q", round, i, j, got[j], row[j])
+				}
+			}
+		}
+	}
+}
