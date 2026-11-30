@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"unsafe"
 
 	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/options"
@@ -40,6 +42,10 @@ type encoder struct {
 	// buf is the render destination, reused across every record so it grows to the widest one once
 	// rather than per record. Each document is copied out of it before being returned.
 	buf bytes.Buffer
+
+	// scratch holds a number or date being formatted before it is written, so formatting one costs
+	// no allocation.
+	scratch []byte
 }
 
 // NewEncoder returns a JSON encoder for canonical records. cfg is unused; nothing about JSON
@@ -114,11 +120,11 @@ func (e *encoder) writeValue(v record.Value) error {
 		return e.writeInt(v)
 	case record.KindFloat64:
 		if v.Semantic == record.SemanticFloat32 {
-			return WriteFloat(e.enc, v.F64, Bits32)
+			return e.writeFloat(v.F64, Bits32)
 		}
-		return WriteFloat(e.enc, v.F64, Bits64)
+		return e.writeFloat(v.F64, Bits64)
 	case record.KindBytes:
-		return e.enc.WriteToken(jsontext.String(string(v.Str)))
+		return e.writeString(v.Str)
 	case record.KindMap:
 		return e.writeMap(v.Map)
 	case record.KindList:
@@ -133,13 +139,17 @@ func (e *encoder) writeValue(v record.Value) error {
 func (e *encoder) writeInt(v record.Value) error {
 	switch v.Semantic {
 	case record.SemanticDate:
-		return e.enc.WriteToken(jsontext.String(Date(v.I64)))
+		e.scratch = AppendDate(e.scratch[:0], v.I64)
+		return e.writeString(e.scratch)
 	case record.SemanticTimestampMillis:
-		return e.enc.WriteToken(jsontext.String(TimestampMillis(v.I64)))
+		e.scratch = AppendTimestampMillis(e.scratch[:0], v.I64)
+		return e.writeString(e.scratch)
 	case record.SemanticTimestampMicros:
-		return e.enc.WriteToken(jsontext.String(TimestampMicros(v.I64)))
+		e.scratch = AppendTimestampMicros(e.scratch[:0], v.I64)
+		return e.writeString(e.scratch)
 	case record.SemanticTimestampNanos:
-		return e.enc.WriteToken(jsontext.String(TimestampNanos(v.I64)))
+		e.scratch = AppendTimestampNanos(e.scratch[:0], v.I64)
+		return e.writeString(e.scratch)
 	case record.SemanticUnsigned:
 		//nolint:gosec // Deliberate: SemanticUnsigned means the I64 bits are a uint64.
 		return e.enc.WriteToken(jsontext.Uint(uint64(v.I64)))
@@ -150,6 +160,22 @@ func (e *encoder) writeInt(v record.Value) error {
 	default:
 		return e.enc.WriteToken(jsontext.Int(v.I64))
 	}
+}
+
+// writeString writes b as a JSON string. The token only borrows b for the duration of the call, so
+// viewing the bytes as a string instead of copying them is safe.
+func (e *encoder) writeString(b []byte) error {
+	//nolint:gosec // The string never outlives this call and b is not mutated while it is live.
+	return e.enc.WriteToken(jsontext.String(unsafe.String(unsafe.SliceData(b), len(b))))
+}
+
+// writeFloat writes f as a raw JSON number formatted at bitSize precision.
+func (e *encoder) writeFloat(f float64, bitSize int) error {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return fmt.Errorf("%w: %v", ErrNonFinite, f)
+	}
+	e.scratch = AppendFloat(e.scratch[:0], f, bitSize)
+	return e.enc.WriteValue(e.scratch)
 }
 
 // writeMap writes a nested key/value group as a JSON object. Entries keep the order the decoder

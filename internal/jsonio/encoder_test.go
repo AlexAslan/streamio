@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/jsonio"
 	"github.com/AlexAslan/streamio/internal/options"
@@ -245,4 +248,52 @@ func TestEncode_UnsupportedKind(t *testing.T) {
 	if !strings.Contains(err.Error(), "unsupported value kind") {
 		t.Errorf("error %q does not name the problem", err)
 	}
+}
+
+func TestEncoder_ScratchFormattedValuesAreExact(t *testing.T) {
+	t.Parallel()
+
+	enc, err := jsonio.NewEncoder(options.Config{})
+	require.NoError(t, err)
+
+	long := strings.Repeat("0123456789", 8) // past the size a short string conversion keeps on the stack.
+	batch := []record.Record{
+		record.Record{}.
+			Append("html", record.Bytes([]byte(`<a href="x">&</a> é`))).
+			Append("long", record.Bytes([]byte(long))).
+			Append("empty", record.Bytes([]byte{})).
+			Append("f64", record.Float64(98.6)).
+			Append("f32", record.Float32(0.1)).
+			Append("big", record.Float64(1e21)).
+			Append("date", record.Int64(19000, record.SemanticDate)).
+			Append("ms", record.Int64(1_700_000_000_123, record.SemanticTimestampMillis)).
+			Append("us", record.Int64(1_700_000_000_123_456, record.SemanticTimestampMicros)).
+			Append("ns", record.Int64(1_700_000_000_123_456_789, record.SemanticTimestampNanos)),
+		// A second record reuses the scratch, so a stale tail from the first would show here.
+		record.Record{}.
+			Append("date", record.Int64(0, record.SemanticDate)).
+			Append("f64", record.Float64(1)),
+	}
+
+	docs, err := enc.EncodeBatch(batch)
+	require.NoError(t, err)
+	require.Len(t, docs, 2)
+
+	// Compared byte for byte (not as decoded JSON) so the HTML escaping is pinned.
+	wantFirst := `{"html":"` + "\\u003ca href=\\\"x\\\"\\u003e\\u0026\\u003c/a\\u003e é" + `","long":"` + long + `","empty":"",` +
+		`"f64":98.6,"f32":0.1,"big":1e+21,"date":"2022-01-08","ms":"2023-11-14T22:13:20.123Z",` +
+		`"us":"2023-11-14T22:13:20.123456Z","ns":"2023-11-14T22:13:20.123456789Z"}`
+	assert.Equal(t, wantFirst, string(docs[0]))
+	assert.Equal(t, `{"date":"1970-01-01","f64":1}`, string(docs[1]))
+}
+
+func TestEncoder_RejectsNonFiniteFloat(t *testing.T) {
+	t.Parallel()
+
+	enc, err := jsonio.NewEncoder(options.Config{})
+	require.NoError(t, err)
+
+	_, err = enc.EncodeBatch([]record.Record{record.Record{}.Append("x", record.Float64(math.Inf(1)))})
+
+	require.ErrorIs(t, err, jsonio.ErrNonFinite)
 }
