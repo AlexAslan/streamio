@@ -364,9 +364,9 @@ and so on. Add `--csv-has-header` and the real names and 1,000 records appear.
 
 ### High-cardinality columns and `--max-distinct`
 
-Counting every distinct value costs memory proportional to how many there are, so each decode
-worker tracks at most `--max-distinct` values per attribute exactly (100,000 by default). Past
-that, counts become estimates and the attribute is marked:
+Counting every distinct value costs memory proportional to how many there are, so at most
+`--max-distinct` values per attribute are tracked exactly (100,000 by default), shared across the
+decode workers, each of which tracks at least 10,000. Past that, counts become estimates and the attribute is marked:
 
 ```
 $ streamio stats --in users.ndjson --columns id,country --max-distinct 50 --top 2

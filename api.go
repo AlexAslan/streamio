@@ -168,8 +168,9 @@ func WithProfileTopN(n int) Option {
 	return options.WithProfileTopN(n)
 }
 
-// WithProfileMaxDistinct caps how many distinct values each decode worker counts exactly per
-// attribute, bounding memory on high-cardinality columns. n<=0 falls back to the default of 100,000.
+// WithProfileMaxDistinct caps how many distinct values are counted exactly per attribute, shared
+// across the decode workers (each counts at least 10,000), bounding memory on high-cardinality
+// columns. n<=0 falls back to the default of 100,000.
 func WithProfileMaxDistinct(n int) Option {
 	return options.WithProfileMaxDistinct(n)
 }

@@ -27,7 +27,7 @@ output options.
 | Option | Default | Effect |
 |---|---|---|
 | `WithProfileTopN(n)` | `10` | Most frequent values kept per attribute. |
-| `WithProfileMaxDistinct(n)` | `100000` | Distinct values each decode worker tracks exactly per attribute. Past it the attribute switches to approximate heavy-hitter counting: `DistinctExact` is `false`, `Distinct` is a lower bound, and top-value counts are estimates bounded by `ValueCount.MaxError`. Non-empty counts stay exact. |
+| `WithProfileMaxDistinct(n)` | `100000` | Distinct values tracked exactly per attribute, shared across the decode workers (each tracks at least 10,000, or this if smaller). Past it the attribute switches to approximate heavy-hitter counting: `DistinctExact` is `false`, `Distinct` is a lower bound, and top-value counts are estimates bounded by `ValueCount.MaxError`. Non-empty counts stay exact. |
 | `WithProfileColumns(names...)` | all | Restrict the profile to these attributes and everything nested under them (`attributes` also selects `attributes.k`). |
 
 What a profile counts:

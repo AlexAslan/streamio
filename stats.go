@@ -66,8 +66,8 @@ type Profile struct {
 // record counts once, from its first occurrence. A value counts under the text it renders as, so
 // the number 1 and the string "1" are one value, and a list counts under the single value "[list]".
 //
-// Each decode worker tracks up to WithProfileMaxDistinct values per attribute exactly, then falls
-// back to approximate heavy-hitter counting; non-empty counts stay exact either way. Columns are
+// Up to WithProfileMaxDistinct values per attribute are tracked exactly (shared across the decode
+// workers, each tracking at least 10,000), then it falls back to approximate heavy-hitter counting; non-empty counts stay exact either way. Columns are
 // reported in first-seen order, which for NDJSON whose keys differ between records can vary with
 // the worker count.
 func ProfileFile(ctx context.Context, path string, opts ...Option) (Profile, error) {

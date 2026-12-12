@@ -178,9 +178,11 @@ place. Numbers and dates render into a reused scratch buffer through `jsonio`'s 
 Only a first-seen value copies its key, and flat records resolve each field's column from a
 per-position cache instead of hashing its path.
 
-Memory is bounded per attribute by `WithProfileMaxDistinct`. A column counts exactly until it holds
-that many distinct values, then switches to Space-Saving: the least-counted value is evicted for
+Memory is bounded per attribute by `WithProfileMaxDistinct`, shared across the workers (each gets
+`max(limit / workers, min(10,000, limit))`, so memory stays flat as workers are added). A column
+counts exactly until a worker holds that many distinct values, then switches to Space-Saving: the least-counted value is evicted for
 each newcomer, which inherits that count, so frequent values always survive and a tracked value is
 never under-counted. Each worker's eviction floor is kept so `Merge` can report, per value, how far
-an estimate may be off (`ValueCount.MaxError`). `Merge` adopts the first worker's maps instead of
-copying them and selects the top values with a bounded heap, so it costs O(distinct · log topN).
+an estimate may be off (`ValueCount.MaxError`). Counts live in a compact, pointer-free hash table (flat arrays plus a key arena, `counter.go`)
+rather than a map of pointers, which is what keeps per-value memory small and GC cheap. `Merge`
+adopts the first worker's table instead of copying it and selects the top values with a bounded heap, so it costs O(distinct · log topN).

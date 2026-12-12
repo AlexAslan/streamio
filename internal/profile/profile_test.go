@@ -430,3 +430,31 @@ func BenchmarkMerge_HighCardinality(b *testing.B) {
 		_ = set.Merge()
 	}
 }
+
+// TestSet_SharesTheDistinctBudgetAcrossWorkers checks that adding workers shrinks what each one
+// tracks exactly, down to a floor, so memory does not grow with their number.
+func TestSet_SharesTheDistinctBudgetAcrossWorkers(t *testing.T) {
+	t.Parallel()
+
+	const distinct = 12_000
+	rows := make([]record.Record, distinct)
+	for i := range rows {
+		rows[i] = record.Record{{Name: "v", Value: record.Bytes([]byte(fmt.Sprint(i)))}}
+	}
+
+	exact := func(workers int) bool {
+		set := profile.NewSet(profile.Config{MaxDistinct: 40_000})
+		collectors := make([]*profile.Collector, workers)
+		for i := range collectors {
+			c, err := set.NewCollector()
+			require.NoError(t, err)
+			collectors[i] = c
+		}
+		require.NoError(t, collectors[0].Consume(rows))
+		return cols(set.Merge())["v"].DistinctExact
+	}
+
+	assert.True(t, exact(1), "one worker may track all 40,000")
+	assert.True(t, exact(3), "three workers track 13,333 each")
+	assert.False(t, exact(4), "four workers are down to the 10,000 floor, so 12,000 values overflow")
+}
