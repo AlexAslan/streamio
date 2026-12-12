@@ -96,7 +96,7 @@ a single worker; lower --chunk-size to spread a smaller file across workers.`,
 	cmd.Flags().IntVar(&flags.maxDistinct, "max-distinct", 0,
 		"distinct values tracked exactly per attribute per worker (0 = default 100000)")
 	cmd.Flags().StringSliceVar(&flags.columns, "columns", nil,
-		"only profile these attributes and what is nested under them (comma-separated)")
+		"only profile these attributes and what is nested under them (comma-separated); a Parquet file skips reading the other columns, unless --where is set")
 	cmd.Flags().IntVar(&flags.maxValueWidth, "max-value-width", defaultMaxValueWidth,
 		"truncate displayed values to this many characters")
 	cmd.Flags().Var(newWorkersValue(&flags.workers), "workers", workersUsage)

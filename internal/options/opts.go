@@ -74,6 +74,9 @@ type NDJSONConfig struct {
 type ParquetConfig struct {
 	// MaxOpenReaders caps simultaneously-open row-group readers.
 	MaxOpenReaders int
+	// Columns, when non-empty, restricts record decoding to the top-level columns these attribute
+	// paths fall under, so the other columns are never read.
+	Columns []string
 }
 
 // CSVConfig holds settings specific to reading or writing CSV or TSV.
@@ -184,6 +187,12 @@ func WithChunkSize(n int) Option {
 // configured worker count, not a fixed default.
 func WithMaxOpenReaders(n int) Option {
 	return func(o *Config) { o.Parquet.MaxOpenReaders = n }
+}
+
+// WithParquetColumns restricts Parquet record decoding to the columns names select, leaving the
+// rest unread. It is internal: only a caller that applies the same filter downstream may use it.
+func WithParquetColumns(names ...string) Option {
+	return func(o *Config) { o.Parquet.Columns = names }
 }
 
 // WithCSVDelimiter sets the field delimiter CSV or TSV reads and writes. Pass ',' for CSV or '\t'

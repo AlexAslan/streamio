@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio"
+	"github.com/AlexAslan/streamio/record"
 )
 
 // statsNDJSON has an empty string and a null, so both flavors of "empty" have to be handled the
@@ -283,6 +284,60 @@ func TestProfileFile_ParquetTemporalsAndMapsMatchTheirTextRendering(t *testing.T
 	assert.Equal(t, "1000000", got["score"].TopValues[0].Value)
 	assert.Equal(t, int64(2), got["attributes.k"].NonEmpty)
 	assert.Equal(t, "v", got["attributes.k"].TopValues[0].Value)
+}
+
+// keepAll keeps every record. Configuring it rules column projection out, so a profile taken with
+// it is the full-decode answer to compare a projected one against.
+type keepAll struct{}
+
+func (keepAll) Keep(record.Record) (bool, error) { return true, nil }
+
+// TestProfileFile_ParquetColumnProjectionMatchesFullDecode checks that reading only the named
+// Parquet columns profiles them exactly as reading every column does.
+func TestProfileFile_ParquetColumnProjectionMatchesFullDecode(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "typed.parquet")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w := parquetgo.NewGenericWriter[typedParquetRow](f, parquetgo.MaxRowsPerRowGroup(2))
+	rows := make([]typedParquetRow, 0, 7)
+	for i := range 7 {
+		rows = append(rows, typedParquetRow{
+			Name: fmt.Sprintf("n%d", i%3), TSMillis: 1_704_067_200_000 + int64(i)*1000, Day: 19723 + int32(i%2),
+			Score: float64(i % 4), Attributes: map[string]string{"k": fmt.Sprint(i % 2), "j": "w"},
+		})
+	}
+	_, err = w.Write(rows)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+
+	for _, columns := range [][]string{
+		{"name"},
+		{"score", "day"},
+		{"attributes"},
+		{"attributes.k"},
+		{"name", "attributes.j", "missing"},
+		{"missing"},
+	} {
+		t.Run(strings.Join(columns, ","), func(t *testing.T) {
+			t.Parallel()
+
+			keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
+			want, err := streamio.ProfileFile(context.Background(), path,
+				streamio.WithProfileColumns(columns...), streamio.WithRowFilter(keepEverything))
+			require.NoError(t, err)
+
+			for _, workers := range []int{1, 3} {
+				got, err := streamio.ProfileFile(context.Background(), path,
+					streamio.WithProfileColumns(columns...), streamio.WithParallelWorkers(workers))
+				require.NoError(t, err)
+				assert.Equal(t, want.Records, got.Records)
+				assert.ElementsMatch(t, want.Columns, got.Columns, "workers=%d", workers)
+			}
+		})
+	}
 }
 
 func TestProfileFile_AllEmptyColumnIsReported(t *testing.T) {

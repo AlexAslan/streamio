@@ -21,6 +21,7 @@ type sharedState struct {
 	leafPaths    [][]string
 	columnMeta   []columnMeta
 	rowGroups    []parquetgo.RowGroup
+	readSchema   *parquetgo.Schema
 	mapOrder     []string
 	nextRowGroup atomic.Int64
 
@@ -37,8 +38,13 @@ func openShared(cfg options.Config, src options.Source) (*sharedState, error) {
 	}
 
 	schema := pf.Schema()
+	readSchema := projectSchema(schema, cfg.Parquet.Columns)
+	if readSchema != nil {
+		schema = readSchema
+	}
 	leafPaths := schema.Columns()
 	s := &sharedState{
+		readSchema:  readSchema,
 		leafPaths:   leafPaths,
 		columnMeta:  buildColumnMeta(schema, leafPaths),
 		mapOrder:    mapFieldOrder(leafPaths),
