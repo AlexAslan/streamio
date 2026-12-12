@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -41,19 +42,36 @@ func NewColumnDecoder(cfg options.Config, src options.Source) (formatio.ColumnDe
 		return nil, err
 	}
 
-	columns, err := classifySchema(s.schema)
-	if err != nil {
-		return nil, formatio.ErrNotColumnar
-	}
-
-	renderers := make([]formatio.Renderer, len(columns))
-	for i, c := range columns {
-		if c.kind == record.KindMap || c.kind == record.KindList {
+	// Only the columns a profile asks for are read, so an unsupported column nobody asked for does
+	// not force the record path.
+	var columns []columnMeta
+	var renderers []formatio.Renderer
+	for i, f := range s.schema.Fields() {
+		if !selects(cfg.Profile.Columns, f.Name) {
+			continue
+		}
+		kind, semantic, classifyErr := classify(f.Type)
+		if classifyErr != nil || kind == record.KindMap || kind == record.KindList {
 			return nil, formatio.ErrNotColumnar
 		}
-		renderers[i] = keyRenderer{kind: c.kind, semantic: c.semantic}
+		columns = append(columns, columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic, index: i})
+		renderers = append(renderers, keyRenderer{kind: kind, semantic: semantic})
 	}
 	return &columnDecoder{s: s, columns: columns, renderers: renderers}, nil
+}
+
+// selects reports whether the columns a profile names include the top-level field, directly or by
+// naming something nested under it. An empty list selects every field.
+func selects(names []string, field string) bool {
+	if len(names) == 0 {
+		return true
+	}
+	for _, n := range names {
+		if n == field || strings.HasPrefix(n, field+".") || strings.HasPrefix(field, n+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // Split returns up to limit decoders over the same file, this one first, capped at the record-batch
@@ -90,7 +108,7 @@ func (d *columnDecoder) NextUnit(ctx context.Context, fn func(formatio.Column) e
 	defer batch.Release()
 
 	for c, meta := range d.columns {
-		arr := batch.Column(c)
+		arr := batch.Column(meta.index)
 		col := formatio.Column{Name: meta.name, Render: d.renderers[c], Rows: arr.Len(), Nulls: arr.NullN()}
 		if err = d.fill(&col, arr, meta.kind); err != nil {
 			return 0, fmt.Errorf("field %q: %w", meta.name, err)

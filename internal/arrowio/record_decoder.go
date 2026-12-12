@@ -20,6 +20,8 @@ type columnMeta struct {
 	name     string
 	kind     record.Kind
 	semantic record.Semantic
+	// index is the column's position in the batch, which differs from its place in a projection.
+	index int
 }
 
 // recordDecoder decodes a disjoint share of s's record batches into canonical records. It

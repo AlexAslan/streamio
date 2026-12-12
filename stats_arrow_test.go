@@ -111,3 +111,23 @@ func TestProfileFile_ArrowColumnarMatchesRecords(t *testing.T) {
 		})
 	}
 }
+
+// TestProfileFile_ArrowColumnProjectionMatchesRecords checks naming columns gives the profile the
+// record path gives for the same columns.
+func TestProfileFile_ArrowColumnProjectionMatchesRecords(t *testing.T) {
+	t.Parallel()
+
+	path := writeWideArrow(t, 2500, 400)
+	keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
+	columns := streamio.WithProfileColumns("i64", "word", "ts")
+
+	want, err := streamio.ProfileFile(context.Background(), path, columns, streamio.WithRowFilter(keepEverything))
+	require.NoError(t, err)
+	require.Len(t, want.Columns, 3)
+
+	got, err := streamio.ProfileFile(context.Background(), path, columns, streamio.WithParallelWorkers(2))
+	require.NoError(t, err)
+
+	assert.Equal(t, want.Records, got.Records)
+	assert.ElementsMatch(t, want.Columns, got.Columns)
+}
