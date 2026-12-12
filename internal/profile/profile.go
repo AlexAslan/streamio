@@ -127,11 +127,11 @@ func (s *Set) NewCollector() (*Collector, error) {
 
 // column is one attribute path's running counts inside a single worker.
 type column struct {
-	counts counter
 	// render, when set, means counts holds raw column values rather than text; fixed says whether
 	// they are fixed-width.
 	render formatio.Renderer
 	name   string
+	counts counter
 	// nonEmpty counts the records where the attribute was present and not empty.
 	nonEmpty int64
 	fixed    bool
@@ -153,12 +153,12 @@ type Collector struct {
 	// index maps an attribute path to its position in cols, or to -1 for a path that is excluded.
 	index map[string]int
 	only  map[string]struct{}
+	set   *Set
 	cols  []*column
 	// cache is indexed by a field's position in the record, so flat records skip hashing the path.
 	cache     []cachedColumn
 	path      []byte
 	scratch   []byte
-	set       *Set
 	records   int64
 	negatives int
 	truncated bool
@@ -329,10 +329,10 @@ func (c *Collector) render(v *record.Value) ([]byte, bool) {
 
 // merged is one attribute's counts combined across every worker.
 type merged struct {
-	table
+	name string
 	// seen totals, per entry, the eviction floors of the workers that tracked it.
 	seen []int64
-	name string
+	table
 	// floorTotal sums the eviction floors of the workers that went approximate.
 	floorTotal int64
 	nonEmpty   int64

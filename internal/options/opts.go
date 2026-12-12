@@ -20,19 +20,19 @@ type Source struct {
 // Config holds the options passed to Process.
 type Config struct {
 	Transformer         Transformer
-	RowFilters          []RowFilterFactory
-	RecordTransforms    []RecordTransformFactory
 	OptionErr           error
 	Logger              Logger
 	OnRowErrorSkip      func(err error)
 	OutputFormat        OutputFormat
 	InputCompression    Compression
 	InputFormat         OutputFormat
+	RowFilters          []RowFilterFactory
+	RecordTransforms    []RecordTransformFactory
+	Parquet             ParquetConfig
 	Profile             ProfileConfig
 	Run                 RunConfig
 	MaxDecompressedSize int64
 	NDJSON              NDJSONConfig
-	Parquet             ParquetConfig
 	MaxRowErrors        int
 	CSV                 CSVConfig
 }
@@ -56,14 +56,14 @@ type RunConfig struct {
 
 // ProfileConfig holds settings specific to profiling a file.
 type ProfileConfig struct {
+	// Progress, when set, is called about twice a second while a profile runs.
+	Progress func(bytesRead, totalBytes, records int64)
 	// Columns, when non-empty, restricts the profile to these attribute paths.
 	Columns []string
 	// TopN is how many most-frequent values are kept per attribute.
 	TopN int
 	// MaxDistinct caps how many distinct values are counted per attribute.
 	MaxDistinct int
-	// Progress, when set, is called about twice a second while a profile runs.
-	Progress func(bytesRead, totalBytes, records int64)
 }
 
 // NDJSONConfig holds settings specific to reading or writing NDJSON.
@@ -74,11 +74,11 @@ type NDJSONConfig struct {
 
 // ParquetConfig holds settings specific to reading or writing Parquet.
 type ParquetConfig struct {
-	// MaxOpenReaders caps simultaneously-open row-group readers.
-	MaxOpenReaders int
 	// Columns, when non-empty, restricts record decoding to the top-level columns these attribute
 	// paths fall under, so the other columns are never read.
 	Columns []string
+	// MaxOpenReaders caps simultaneously-open row-group readers.
+	MaxOpenReaders int
 }
 
 // CSVConfig holds settings specific to reading or writing CSV or TSV.

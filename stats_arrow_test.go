@@ -103,8 +103,8 @@ func TestProfileFile_ArrowColumnarMatchesRecords(t *testing.T) {
 		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
 			t.Parallel()
 
-			got, err := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
-			require.NoError(t, err)
+			got, gotErr := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
+			require.NoError(t, gotErr)
 
 			assert.Equal(t, want.Records, got.Records)
 			assert.ElementsMatch(t, want.Columns, got.Columns)

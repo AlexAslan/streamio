@@ -1,3 +1,4 @@
+//nolint:gosec // Entry indexes, slots and key lengths here are bounded by the table's own size.
 package profile
 
 import (
@@ -14,6 +15,12 @@ var hashSeed = maphash.MakeSeed()
 
 // keySlack rounds a key's storage up, so an evicted key's slot usually fits the next key.
 const keySlack = 16
+
+// initialSlots is how many slots a new table starts with, and slotGrowth how much it grows by.
+const (
+	initialSlots = 16
+	slotGrowth   = 2
+)
 
 // compactMinArena is the arena size below which wasted key space is not worth reclaiming.
 const compactMinArena = 1 << 20
@@ -37,7 +44,7 @@ type table struct {
 func hashOf(key []byte) uint64 { return maphash.Bytes(hashSeed, key) }
 
 func newTable() table {
-	return table{slots: slices.Repeat([]int32{-1}, 16)}
+	return table{slots: slices.Repeat([]int32{-1}, initialSlots)}
 }
 
 // size is the number of distinct keys.
@@ -49,7 +56,7 @@ func (t *table) key(e int32) []byte {
 }
 
 // find returns the entry holding key, or -1 and the slot where key would go.
-func (t *table) find(h uint64, key []byte) (entry int32, slot int) {
+func (t *table) find(h uint64, key []byte) (int32, int) {
 	mask := len(t.slots) - 1
 	for i := int(h) & mask; ; i = (i + 1) & mask {
 		e := t.slots[i]
@@ -62,8 +69,8 @@ func (t *table) find(h uint64, key []byte) (entry int32, slot int) {
 	}
 }
 
-// insert adds key as a new entry with count n, at the slot find reported. It returns the entry.
-func (t *table) insert(slot int, h uint64, key []byte, n, over int64) int32 {
+// insert adds key as a new entry with count n, at the slot find reported.
+func (t *table) insert(slot int, h uint64, key []byte, n, over int64) {
 	e := int32(len(t.n))
 	capacity := (len(key) + keySlack - 1) / keySlack * keySlack
 	t.offs = append(t.offs, len(t.arena))
@@ -76,15 +83,14 @@ func (t *table) insert(slot int, h uint64, key []byte, n, over int64) int32 {
 	t.arena = append(t.arena, make([]byte, capacity-len(key))...)
 	t.slots[slot] = e
 
-	if len(t.n)*2 > len(t.slots) {
+	if len(t.n)*slotGrowth > len(t.slots) {
 		t.grow()
 	}
-	return e
 }
 
 // grow doubles the slot array and places every entry again.
 func (t *table) grow() {
-	t.slots = slices.Repeat([]int32{-1}, len(t.slots)*2)
+	t.slots = slices.Repeat([]int32{-1}, len(t.slots)*slotGrowth)
 	mask := len(t.slots) - 1
 	for e, h := range t.hashes {
 		i := int(h) & mask
@@ -163,10 +169,10 @@ func (t *table) link(e int32, h uint64, key []byte) {
 // the least-counted key is evicted for each newcomer, which inherits that count, so frequent keys
 // always survive and no count is ever under-reported.
 type counter struct {
-	table
-	limit int
 	// ranks orders the entries by count once the counter turns approximate; nil while it is exact.
 	ranks *ranks
+	table
+	limit int
 }
 
 // ranks is a stream summary: entries with the same count share a bucket, and the buckets are kept

@@ -222,13 +222,13 @@ type integer interface {
 func appendInts[T integer](dst []uint64, values []T, arr arrow.Array) []uint64 {
 	if arr.NullN() == 0 {
 		for _, v := range values {
-			dst = append(dst, uint64(v)) //nolint:gosec // Deliberate: the bits are the key.
+			dst = append(dst, uint64(v))
 		}
 		return dst
 	}
 	for i, v := range values {
 		if !arr.IsNull(i) {
-			dst = append(dst, uint64(v)) //nolint:gosec // Deliberate: the bits are the key.
+			dst = append(dst, uint64(v))
 		}
 	}
 	return dst

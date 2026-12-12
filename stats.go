@@ -73,7 +73,8 @@ type Profile struct {
 // the number 1 and the string "1" are one value, and a list counts under the single value "[list]".
 //
 // Up to WithProfileMaxDistinct values per attribute are tracked exactly (shared across the decode
-// workers, each tracking at least 10,000), then it falls back to approximate heavy-hitter counting; non-empty counts stay exact either way. Columns are
+// workers, each tracking at least 10,000), then it falls back to approximate heavy-hitter counting;
+// non-empty counts stay exact either way. Columns are
 // reported in first-seen order, which for NDJSON whose keys differ between records can vary with
 // the worker count.
 func ProfileFile(ctx context.Context, path string, opts ...Option) (Profile, error) {
@@ -170,7 +171,9 @@ func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
 
 // reportProgress calls report on a ticker until the returned stop function is called, which makes
 // one last report and waits for the goroutine to finish.
-func reportProgress(report func(bytesRead, totalBytes, records int64), c *countingReaderAt, total int64, set *profile.Set) func() {
+func reportProgress(
+	report func(bytesRead, totalBytes, records int64), c *countingReaderAt, total int64, set *profile.Set,
+) func() {
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	call := func() {
@@ -235,7 +238,7 @@ func profileColumns(
 	src Source,
 	support formatSupport,
 	set *profile.Set,
-) (handled bool, err error) {
+) (bool, error) {
 	dec, err := support.newColumnDecoder(cfg, src)
 	if errors.Is(err, formatio.ErrNotColumnar) {
 		return false, nil

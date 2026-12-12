@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -306,7 +307,7 @@ func TestProfileFile_ParquetColumnProjectionMatchesFullDecode(t *testing.T) {
 	for i := range 7 {
 		rows = append(rows, typedParquetRow{
 			Name: fmt.Sprintf("n%d", i%3), TSMillis: 1_704_067_200_000 + int64(i)*1000, Day: 19723 + int32(i%2),
-			Score: float64(i % 4), Attributes: map[string]string{"k": fmt.Sprint(i % 2), "j": "w"},
+			Score: float64(i % 4), Attributes: map[string]string{"k": strconv.Itoa(i % 2), "j": "w"},
 		})
 	}
 	_, err = w.Write(rows)
@@ -326,14 +327,14 @@ func TestProfileFile_ParquetColumnProjectionMatchesFullDecode(t *testing.T) {
 			t.Parallel()
 
 			keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
-			want, err := streamio.ProfileFile(context.Background(), path,
+			want, wantErr := streamio.ProfileFile(context.Background(), path,
 				streamio.WithProfileColumns(columns...), streamio.WithRowFilter(keepEverything))
-			require.NoError(t, err)
+			require.NoError(t, wantErr)
 
 			for _, workers := range []int{1, 3} {
-				got, err := streamio.ProfileFile(context.Background(), path,
+				got, gotErr := streamio.ProfileFile(context.Background(), path,
 					streamio.WithProfileColumns(columns...), streamio.WithParallelWorkers(workers))
-				require.NoError(t, err)
+				require.NoError(t, gotErr)
 				assert.Equal(t, want.Records, got.Records)
 				assert.ElementsMatch(t, want.Columns, got.Columns, "workers=%d", workers)
 			}
@@ -522,8 +523,8 @@ func TestProfileFile_ParquetColumnarMatchesRecords(t *testing.T) {
 		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
 			t.Parallel()
 
-			got, err := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
-			require.NoError(t, err)
+			got, gotErr := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
+			require.NoError(t, gotErr)
 
 			assert.Equal(t, want.Records, got.Records)
 			assert.ElementsMatch(t, want.Columns, got.Columns)

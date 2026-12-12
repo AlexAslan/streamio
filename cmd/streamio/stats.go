@@ -77,8 +77,9 @@ unless --csv-has-header is given, in which case the first row names the columns.
 
 Counting distinct values costs memory in proportion to how many there are, so at most
 --max-distinct values per attribute are tracked exactly, shared across the decode workers (each
-tracks at least 10,000). Past that it keeps approximate counts of the most frequent values instead: the attribute is marked with + in the table, its counts are
-estimates, and ~ marks a count that may be off. Non-empty counts and percentages stay exact.
+tracks at least 10,000). Past that it keeps approximate counts of the most frequent values instead:
+the attribute is marked with + in the table, its counts are estimates, and ~ marks a count that
+may be off. Non-empty counts and percentages stay exact.
 
 Columns appear in first-seen order. With more than one worker (the default) and NDJSON whose keys differ from record
 to record, that order can vary between runs. A file under one chunk (32 MiB by default) is read by
@@ -98,7 +99,8 @@ a single worker; lower --chunk-size to spread a smaller file across workers.`,
 	cmd.Flags().IntVar(&flags.maxDistinct, "max-distinct", 0,
 		"distinct values tracked exactly per attribute, shared across workers (0 = default 100000)")
 	cmd.Flags().StringSliceVar(&flags.columns, "columns", nil,
-		"only profile these attributes and what is nested under them (comma-separated); a Parquet file skips reading the other columns, unless --where is set")
+		"only profile these attributes and what is nested under them (comma-separated); "+
+			"a Parquet or Arrow file skips reading the other columns, unless --where is set")
 	cmd.Flags().BoolVar(&flags.progress, "progress", false,
 		"show progress (share read, rows/s, time left) on stderr while profiling")
 	cmd.Flags().IntVar(&flags.maxValueWidth, "max-value-width", defaultMaxValueWidth,

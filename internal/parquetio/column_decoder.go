@@ -97,7 +97,9 @@ func (d *columnDecoder) NextUnit(ctx context.Context, fn func(formatio.Column) e
 }
 
 // readChunk passes one column chunk's pages to fn.
-func (d *columnDecoder) readChunk(ctx context.Context, chunk parquetgo.ColumnChunk, leaf int, fn func(formatio.Column) error) error {
+func (d *columnDecoder) readChunk(
+	ctx context.Context, chunk parquetgo.ColumnChunk, leaf int, fn func(formatio.Column) error,
+) error {
 	pages := chunk.Pages()
 	defer pages.Close()
 
@@ -202,7 +204,9 @@ func (d *columnDecoder) fillBooleans(col *formatio.Column, packed []byte, count 
 
 // fillDictionary counts how often each dictionary entry is used and passes on only the used ones,
 // each with its count.
-func (d *columnDecoder) fillDictionary(col *formatio.Column, dict parquetgo.Dictionary, indexes []int32, kind parquetgo.Kind) {
+func (d *columnDecoder) fillDictionary(
+	col *formatio.Column, dict parquetgo.Dictionary, indexes []int32, kind parquetgo.Kind,
+) {
 	if size := dict.Len(); size > len(d.dictCounts) {
 		d.dictCounts = append(d.dictCounts, make([]int64, size-len(d.dictCounts))...)
 	}

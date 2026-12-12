@@ -2,6 +2,7 @@ package profile_test
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -439,7 +440,7 @@ func TestSet_SharesTheDistinctBudgetAcrossWorkers(t *testing.T) {
 	const distinct = 12_000
 	rows := make([]record.Record, distinct)
 	for i := range rows {
-		rows[i] = record.Record{{Name: "v", Value: record.Bytes([]byte(fmt.Sprint(i)))}}
+		rows[i] = record.Record{{Name: "v", Value: record.Bytes([]byte(strconv.Itoa(i)))}}
 	}
 
 	exact := func(workers int) bool {

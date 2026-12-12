@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+//nolint:govet // The field order is the file's column order, which the tests assert.
 type projectionRow struct {
 	Zeta  string            `parquet:"zeta"`
 	Alpha int64             `parquet:"alpha"`
@@ -16,7 +17,7 @@ type projectionRow struct {
 }
 
 func fieldNames(s *parquetgo.Schema) []string {
-	var names []string
+	names := make([]string, 0, len(s.Fields()))
 	for _, f := range s.Fields() {
 		names = append(names, f.Name())
 	}

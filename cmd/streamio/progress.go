@@ -11,9 +11,9 @@ import (
 type progressPrinter struct {
 	w     io.Writer
 	start time.Time
+	now   func() time.Time
 	// width is the longest line written so far, so a shorter one can blank out the rest.
 	width int
-	now   func() time.Time
 }
 
 func newProgressPrinter(w io.Writer) *progressPrinter {
@@ -28,7 +28,7 @@ func (p *progressPrinter) report(bytesRead, totalBytes, records int64) {
 	line := fmt.Sprintf("%d records", records)
 	if totalBytes > 0 && bytesRead > 0 {
 		share := float64(bytesRead) / float64(totalBytes)
-		line = fmt.Sprintf("%5.1f%% of %s, %s", share*100, formatByteCount(totalBytes), line)
+		line = fmt.Sprintf("%5.1f%% of %s, %s", share*percent, formatByteCount(totalBytes), line)
 		if elapsed > 0 {
 			line += fmt.Sprintf(", %s rows/s", formatCount(float64(records)/elapsed.Seconds()))
 		}
@@ -63,15 +63,22 @@ func formatByteCount(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", value, "KMGT"[exp-1])
 }
 
+const (
+	percent = 100
+	kilo    = 1e3
+	mega    = 1e6
+	giga    = 1e9
+)
+
 // formatCount renders a rate with a metric suffix.
 func formatCount(v float64) string {
 	switch {
-	case v >= 1e9:
-		return fmt.Sprintf("%.1fG", v/1e9)
-	case v >= 1e6:
-		return fmt.Sprintf("%.1fM", v/1e6)
-	case v >= 1e3:
-		return fmt.Sprintf("%.1fk", v/1e3)
+	case v >= giga:
+		return fmt.Sprintf("%.1fG", v/giga)
+	case v >= mega:
+		return fmt.Sprintf("%.1fM", v/mega)
+	case v >= kilo:
+		return fmt.Sprintf("%.1fk", v/kilo)
 	default:
 		return fmt.Sprintf("%.0f", v)
 	}

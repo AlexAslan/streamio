@@ -113,7 +113,7 @@ func TestCounter_CompactsAbandonedKeySpace(t *testing.T) {
 	for e := range c.n {
 		live += int(c.caps[e])
 	}
-	assert.Equal(t, live+c.waste, len(c.arena))
+	assert.Len(t, c.arena, live+c.waste)
 	assert.Less(t, len(c.arena), 8*live+compactMinArena*2, "arena kept far more than the live keys need")
 }
 
