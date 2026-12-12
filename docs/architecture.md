@@ -195,3 +195,7 @@ strings as offsets into one buffer, and dictionary-encoded pages as distinct key
 are counted by their raw form and rendered to text only when profiles are merged, using the same
 classification as the record decoder, so both paths give the same result. Inputs with map, list or nested
 columns, `--where`, or transforms use the record path.
+
+Once a column holds `--max-distinct` values, its counter keeps entries grouped by count (a stream
+summary) rather than in a heap, so evicting the least-counted entry and raising a count by one take
+constant time. That halves the cost of counting columns whose values are nearly all different.

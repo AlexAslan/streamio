@@ -2,6 +2,7 @@ package profile
 
 import (
 	"bytes"
+	"cmp"
 	"hash/maphash"
 	"slices"
 )
@@ -164,10 +165,22 @@ func (t *table) link(e int32, h uint64, key []byte) {
 type counter struct {
 	table
 	limit int
-	// heap is a min-heap of entries by count, built when the counter turns approximate, and pos is
-	// each entry's place in it.
-	heap []int32
-	pos  []int32
+	// ranks orders the entries by count once the counter turns approximate; nil while it is exact.
+	ranks *ranks
+}
+
+// ranks is a stream summary: entries with the same count share a bucket, and the buckets are kept
+// in count order. Evicting the least-counted entry and raising an entry's count by one are both
+// constant time, where a heap spends a logarithmic number of moves on each.
+type ranks struct {
+	// Per entry: its bucket and its neighbours in that bucket (-1 for none).
+	bucket, next, prev []int32
+	// Per bucket: its count, its first entry, its neighbours in count order, and a free list.
+	count    []int64
+	head     []int32
+	up, down []int32
+	free     []int32
+	lowest   int32
 }
 
 func newCounter(limit int) counter {
@@ -175,15 +188,15 @@ func newCounter(limit int) counter {
 }
 
 // approximate reports whether the counter has started evicting.
-func (c *counter) approximate() bool { return c.heap != nil }
+func (c *counter) approximate() bool { return c.ranks != nil }
 
 // floor is the most a key this counter no longer tracks could have been seen: the count of its
 // least-counted key, or zero while it is still exact.
 func (c *counter) floor() int64 {
-	if c.heap == nil {
+	if c.ranks == nil {
 		return 0
 	}
-	return c.n[c.heap[0]]
+	return c.ranks.count[c.ranks.lowest]
 }
 
 // add counts one sighting of key.
@@ -197,59 +210,149 @@ func (c *counter) addN(key []byte, n int64) {
 	e, slot := c.find(h, key)
 	if e >= 0 {
 		c.n[e] += n
-		if c.heap != nil {
-			c.siftDown(int(c.pos[e]))
+		if c.ranks != nil {
+			c.ranks.raise(e, c.n[e])
 		}
 		return
 	}
 
-	if c.heap == nil {
+	if c.ranks == nil {
 		if c.size() < c.limit {
 			c.insert(slot, h, key, n, 0)
 			return
 		}
-		c.startHeap()
+		c.startRanks()
 	}
 
-	victim := c.heap[0]
+	victim := c.ranks.head[c.ranks.lowest]
 	c.unlink(victim)
 	c.over[victim] = c.n[victim]
 	c.n[victim] += n
 	c.rekey(victim, h, key)
 	c.link(victim, h, key)
-	c.siftDown(0)
+	c.ranks.raise(victim, c.n[victim])
 }
 
-// startHeap orders every entry by count so the least-counted one can be evicted.
-func (c *counter) startHeap() {
-	c.heap = make([]int32, c.size())
-	c.pos = make([]int32, c.size())
-	for e := range c.heap {
-		c.heap[e] = int32(e)
-		c.pos[e] = int32(e)
+// startRanks groups every entry by count so the least-counted one can be evicted.
+func (c *counter) startRanks() {
+	order := make([]int32, c.size())
+	for e := range order {
+		order[e] = int32(e)
 	}
-	for i := len(c.heap)/heapArity - 1; i >= 0; i-- {
-		c.siftDown(i)
+	slices.SortFunc(order, func(a, b int32) int { return cmp.Compare(c.n[a], c.n[b]) })
+
+	r := &ranks{
+		bucket: make([]int32, c.size()),
+		next:   make([]int32, c.size()),
+		prev:   make([]int32, c.size()),
+		lowest: -1,
 	}
+	last := int32(-1)
+	for _, e := range order {
+		if last < 0 || r.count[last] != c.n[e] {
+			last = r.newBucket(c.n[e], last)
+		}
+		r.push(last, e)
+	}
+	c.ranks = r
 }
 
-// siftDown restores the min-heap property below position i, keeping pos current.
-func (c *counter) siftDown(i int) {
-	h := c.heap
-	for {
-		smallest := i
-		if l := heapArity*i + 1; l < len(h) && c.n[h[l]] < c.n[h[smallest]] {
-			smallest = l
-		}
-		if r := heapArity*i + heapArity; r < len(h) && c.n[h[r]] < c.n[h[smallest]] {
-			smallest = r
-		}
-		if smallest == i {
-			c.pos[h[i]] = int32(i)
+// newBucket adds an empty bucket holding count above the bucket below, which is -1 for the lowest.
+func (r *ranks) newBucket(count int64, below int32) int32 {
+	var b int32
+	if n := len(r.free); n > 0 {
+		b, r.free = r.free[n-1], r.free[:n-1]
+		r.count[b], r.head[b] = count, -1
+	} else {
+		b = int32(len(r.count))
+		r.count = append(r.count, count)
+		r.head = append(r.head, -1)
+		r.up = append(r.up, -1)
+		r.down = append(r.down, -1)
+	}
+
+	r.down[b] = below
+	if below < 0 {
+		r.up[b] = r.lowest
+		r.lowest = b
+	} else {
+		r.up[b] = r.up[below]
+		r.up[below] = b
+	}
+	if above := r.up[b]; above >= 0 {
+		r.down[above] = b
+	}
+	return b
+}
+
+// push puts entry e at the front of bucket b.
+func (r *ranks) push(b, e int32) {
+	r.bucket[e] = b
+	r.prev[e] = -1
+	r.next[e] = r.head[b]
+	if first := r.head[b]; first >= 0 {
+		r.prev[first] = e
+	}
+	r.head[b] = e
+}
+
+// remove takes entry e out of its bucket, and drops the bucket if that leaves it empty. It returns
+// the bucket e was in, or the one just below it if that bucket was dropped.
+func (r *ranks) remove(e int32) int32 {
+	b := r.bucket[e]
+	if prev := r.prev[e]; prev >= 0 {
+		r.next[prev] = r.next[e]
+	} else {
+		r.head[b] = r.next[e]
+	}
+	if next := r.next[e]; next >= 0 {
+		r.prev[next] = r.prev[e]
+	}
+	if r.head[b] >= 0 {
+		return b
+	}
+
+	below, above := r.down[b], r.up[b]
+	if below >= 0 {
+		r.up[below] = above
+	} else {
+		r.lowest = above
+	}
+	if above >= 0 {
+		r.down[above] = below
+	}
+	r.free = append(r.free, b)
+	return below
+}
+
+// raise moves entry e to the bucket for count, which is above its current one.
+func (r *ranks) raise(e int32, count int64) {
+	b := r.bucket[e]
+
+	// An entry alone in its bucket, with no bucket at its new count in the way, stays put and the
+	// bucket's count changes.
+	if r.next[e] < 0 && r.prev[e] < 0 {
+		if above := r.up[b]; above < 0 || r.count[above] > count {
+			r.count[b] = count
 			return
 		}
-		h[i], h[smallest] = h[smallest], h[i]
-		c.pos[h[i]] = int32(i)
-		i = smallest
 	}
+
+	below := r.remove(e)
+	// Walk up to where count belongs, starting from where e was.
+	var above int32
+	if below >= 0 {
+		above = r.up[below]
+	} else {
+		above = r.lowest
+	}
+	for above >= 0 && r.count[above] < count {
+		below, above = above, r.up[above]
+	}
+
+	if above >= 0 && r.count[above] == count {
+		r.push(above, e)
+		return
+	}
+	r.push(r.newBucket(count, below), e)
 }

@@ -3,6 +3,7 @@ package profile
 import (
 	"fmt"
 	"math/rand/v2"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -114,4 +115,97 @@ func TestCounter_CompactsAbandonedKeySpace(t *testing.T) {
 	}
 	assert.Equal(t, live+c.waste, len(c.arena))
 	assert.Less(t, len(c.arena), 8*live+compactMinArena*2, "arena kept far more than the live keys need")
+}
+
+// checkRanks fails unless the stream summary agrees with the counts: every entry sits in the bucket
+// for its count, buckets rise strictly, and the lowest bucket holds the smallest count.
+func checkRanks(t *testing.T, c *counter) {
+	t.Helper()
+
+	seen := 0
+	prevCount := int64(-1)
+	for b := c.ranks.lowest; b >= 0; b = c.ranks.up[b] {
+		require.Greater(t, c.ranks.count[b], prevCount, "buckets must rise strictly")
+		prevCount = c.ranks.count[b]
+		for e := c.ranks.head[b]; e >= 0; e = c.ranks.next[e] {
+			require.Equal(t, b, c.ranks.bucket[e])
+			require.Equal(t, c.ranks.count[b], c.n[e])
+			seen++
+		}
+	}
+	require.Equal(t, c.size(), seen, "every entry is in exactly one bucket")
+
+	minCount := c.n[0]
+	for _, n := range c.n {
+		minCount = min(minCount, n)
+	}
+	require.Equal(t, minCount, c.floor())
+}
+
+func TestCounter_RanksStayConsistentWithWeightedAdds(t *testing.T) {
+	t.Parallel()
+
+	c := newCounter(50)
+	state := uint64(88172645463325252)
+	for i := range 20_000 {
+		state ^= state << 13
+		state ^= state >> 7
+		state ^= state << 17
+		key := []byte(strconv.Itoa(int(state % 400)))
+		c.addN(key, int64(state>>20%7)+1)
+		if i > 100 && i%97 == 0 {
+			checkRanks(t, &c)
+		}
+	}
+	checkRanks(t, &c)
+}
+
+// BenchmarkCounter_SaturatedUnique counts keys that are all different into a counter that is
+// already full, which is the worst case for eviction.
+func BenchmarkCounter_SaturatedUnique(b *testing.B) {
+	keys := make([][]byte, 1<<20)
+	for i := range keys {
+		keys[i] = []byte("key-" + strconv.Itoa(i))
+	}
+
+	c := newCounter(100_000)
+	for _, k := range keys[:200_000] {
+		c.add(k)
+	}
+
+	b.ReportAllocs()
+	i := 200_000
+	for b.Loop() {
+		c.add(keys[i%len(keys)])
+		i++
+	}
+}
+
+// BenchmarkCounter_SaturatedSkewed counts a skewed stream into a full counter, where a few keys are
+// hot and the rest are one-offs.
+func BenchmarkCounter_SaturatedSkewed(b *testing.B) {
+	keys := make([][]byte, 1<<20)
+	for i := range keys {
+		keys[i] = []byte("key-" + strconv.Itoa(i))
+	}
+
+	c := newCounter(100_000)
+	state := uint64(88172645463325252)
+	next := func() int {
+		state ^= state << 13
+		state ^= state >> 7
+		state ^= state << 17
+		if state%4 == 0 {
+			return int(state>>8) % 500
+		}
+		return int(state >> 8 % uint64(len(keys)))
+	}
+	for range 400_000 {
+		c.add(keys[next()])
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		c.add(keys[next()])
+	}
 }
