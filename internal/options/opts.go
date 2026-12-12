@@ -62,6 +62,8 @@ type ProfileConfig struct {
 	TopN int
 	// MaxDistinct caps how many distinct values are counted per attribute.
 	MaxDistinct int
+	// Progress, when set, is called about twice a second while a profile runs.
+	Progress func(bytesRead, totalBytes, records int64)
 }
 
 // NDJSONConfig holds settings specific to reading or writing NDJSON.
@@ -261,6 +263,11 @@ func WithTransforms(rules ...PathTransformRule) Option {
 // back to the default.
 func WithProfileTopN(n int) Option {
 	return func(o *Config) { o.Profile.TopN = n }
+}
+
+// WithProfileProgress reports a profile's progress to fn while it runs.
+func WithProfileProgress(fn func(bytesRead, totalBytes, records int64)) Option {
+	return func(o *Config) { o.Profile.Progress = fn }
 }
 
 // WithProfileMaxDistinct caps how many distinct values a profile counts per attribute. n<=0 falls

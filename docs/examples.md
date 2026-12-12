@@ -424,6 +424,14 @@ A file smaller than one chunk (32 MiB by default) is read by a single worker wha
 says; lower `--chunk-size` to spread a smaller file across workers. `stats` uses one worker per CPU by
 default, since a profile has no row order to keep; pass `--workers 1` to read serially.
 
+On a large file, `--progress` shows the share read, the row rate and the time left on stderr (the
+result still goes to stdout):
+
+```
+$ streamio stats --in events.parquet --progress
+ 37.4% of 40.1 GiB, 61217280 records, 3.2M rows/s, ETA 41s
+```
+
 `--workers auto` uses one worker per CPU. It is opt-in: the default is one worker. Above one
 worker, `convert` to JSON no longer writes rows in input order, and CPU time rises along with the
 speedup (about 2x the CPU for about 3.7x less wall time on a Parquet-to-JSON conversion). Parquet,

@@ -2,7 +2,10 @@ package streamio
 
 import (
 	"context"
+	"io"
 	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/AlexAslan/streamio/internal/options"
 	"github.com/AlexAslan/streamio/internal/profile"
@@ -108,7 +111,15 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 	})
 	newCollector := func() (RecordConsumer, error) { return set.NewCollector() }
 
+	stopProgress := func() {}
+	if report := cfg.Profile.Progress; report != nil {
+		counted := &countingReaderAt{r: src.Reader}
+		src.Reader = counted
+		stopProgress = reportProgress(report, counted, src.Size, set)
+	}
+
 	result, err := ConsumeReaderAt(ctx, src, newCollector, opts...)
+	stopProgress()
 	if err != nil {
 		return Profile{}, err
 	}
@@ -137,4 +148,50 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 		out.Columns = append(out.Columns, cs)
 	}
 	return out, nil
+}
+
+// progressInterval is how often a profile reports its progress.
+const progressInterval = 500 * time.Millisecond
+
+// countingReaderAt counts the bytes read through it.
+type countingReaderAt struct {
+	r    io.ReaderAt
+	read atomic.Int64
+}
+
+func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.r.ReadAt(p, off)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+// reportProgress calls report on a ticker until the returned stop function is called, which makes
+// one last report and waits for the goroutine to finish.
+func reportProgress(report func(bytesRead, totalBytes, records int64), c *countingReaderAt, total int64, set *profile.Set) func() {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	call := func() {
+		// Parquet re-reads its footer and index, so the count can pass the size.
+		report(min(c.read.Load(), total), total, set.Records())
+	}
+
+	go func() {
+		defer close(finished)
+		ticker := time.NewTicker(progressInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				call()
+			case <-done:
+				call()
+				return
+			}
+		}
+	}()
+
+	return func() {
+		close(done)
+		<-finished
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/AlexAslan/streamio/record"
 )
@@ -82,7 +83,12 @@ type Set struct {
 	collectors []*Collector
 	cfg        Config
 	mu         sync.Mutex
+	// records is how many records every collector has counted so far, kept for progress reports.
+	records atomic.Int64
 }
+
+// Records is how many records the collectors have counted so far. It is safe to call while they run.
+func (s *Set) Records() int64 { return s.records.Load() }
 
 // NewSet returns an empty Set using cfg, with zero fields defaulted.
 func NewSet(cfg Config) *Set {
@@ -170,6 +176,7 @@ func (c *Collector) Consume(batch []record.Record) error {
 		c.records++
 		c.walk(rec, 0, false)
 	}
+	c.set.records.Add(int64(len(batch)))
 	return nil
 }
 

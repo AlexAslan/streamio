@@ -416,3 +416,36 @@ func TestProfileFile_DistinctCapKeepsTheDominantValueAtAnyWorkerCount(t *testing
 		assert.GreaterOrEqual(t, k.TopValues[0].Count, int64(6000), "workers=%d", workers)
 	}
 }
+
+// TestProfileFile_ReportsProgress checks the progress hook ends on the full record count and never
+// reports more bytes than the file holds.
+func TestProfileFile_ReportsProgress(t *testing.T) {
+	t.Parallel()
+
+	var sb strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&sb, "{\"id\":%d,\"name\":\"user-%d\"}\n", i, i%7)
+	}
+	path := writeTemp(t, "in.ndjson", []byte(sb.String()))
+	size := int64(sb.Len())
+
+	var mu sync.Mutex
+	var calls int
+	var lastRead, lastTotal, lastRecords int64
+	_, err := streamio.ProfileFile(context.Background(), path,
+		streamio.WithProfileProgress(func(read, total, records int64) {
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			assert.LessOrEqual(t, read, total)
+			lastRead, lastTotal, lastRecords = read, total, records
+		}))
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.GreaterOrEqual(t, calls, 1, "a final report is always made")
+	assert.Equal(t, size, lastTotal)
+	assert.Equal(t, int64(5000), lastRecords)
+	assert.Positive(t, lastRead)
+}

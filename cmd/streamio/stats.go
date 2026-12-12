@@ -55,6 +55,7 @@ type statsFlags struct {
 	maxRowErrors  int
 	top           int
 	csvHasHeader  bool
+	progress      bool
 }
 
 func getStatsCmd() *cobra.Command {
@@ -98,6 +99,8 @@ a single worker; lower --chunk-size to spread a smaller file across workers.`,
 		"distinct values tracked exactly per attribute, shared across workers (0 = default 100000)")
 	cmd.Flags().StringSliceVar(&flags.columns, "columns", nil,
 		"only profile these attributes and what is nested under them (comma-separated); a Parquet file skips reading the other columns, unless --where is set")
+	cmd.Flags().BoolVar(&flags.progress, "progress", false,
+		"show progress (share read, rows/s, time left) on stderr while profiling")
 	cmd.Flags().IntVar(&flags.maxValueWidth, "max-value-width", defaultMaxValueWidth,
 		"truncate displayed values to this many characters")
 	cmd.Flags().Var(newWorkersValue(&flags.workers), "workers", statsWorkersUsage)
@@ -206,6 +209,12 @@ func runStats(ctx context.Context, w io.Writer, flags statsFlags) error {
 	opts, err := buildStatsOptions(flags)
 	if err != nil {
 		return err
+	}
+
+	if flags.progress {
+		printer := newProgressPrinter(os.Stderr)
+		defer printer.finish()
+		opts = append(opts, streamio.WithProfileProgress(printer.report))
 	}
 
 	prof, err := streamio.ProfileFile(ctx, flags.in, opts...)
