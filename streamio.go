@@ -33,6 +33,10 @@ type formatSupport struct {
 	// newRecordDecoder opens src as a stream of canonical records.
 	newRecordDecoder func(cfg options.Config, src options.Source) (formatio.RecordDecoder, error)
 
+	// newColumnDecoder opens src for column-wise reading, used by profiling. It may return
+	// formatio.ErrNotColumnar for an input whose shape needs records.
+	newColumnDecoder func(cfg options.Config, src options.Source) (formatio.ColumnDecoder, error)
+
 	// newRecordEncoder builds an encoder rendering a batch of canonical records as documents. How
 	// many documents a batch becomes is the encoder's own business — see formatio.RecordEncoder.
 	newRecordEncoder func(cfg options.Config) (formatio.RecordEncoder, error)
@@ -57,6 +61,7 @@ func formatSupportFor(f options.OutputFormat) (formatSupport, bool) {
 		return formatSupport{
 			newRawSource:     parquetio.NewRawSource,
 			newRecordDecoder: parquetio.NewDecoder,
+			newColumnDecoder: parquetio.NewColumnDecoder,
 			newRecordEncoder: parquetio.NewEncoder,
 		}, true
 	case options.FormatCSV, options.FormatTSV:
@@ -76,6 +81,7 @@ func formatSupportFor(f options.OutputFormat) (formatSupport, bool) {
 		// path. Its encoder renders one document per batch, like parquetio's and csvio's.
 		return formatSupport{
 			newRecordDecoder: arrowio.NewDecoder,
+			newColumnDecoder: arrowio.NewColumnDecoder,
 			newRecordEncoder: arrowio.NewEncoder,
 		}, true
 	default:

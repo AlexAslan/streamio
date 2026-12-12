@@ -204,7 +204,12 @@ func (d *recordDecoder) openNextRowGroup(ctx context.Context) (bool, error) {
 	}
 
 	d.slotHeld = true
-	d.reader = parquetgo.NewGenericRowGroupReader[any](d.s.rowGroups[idx])
+	var readOpts []parquetgo.ReaderOption
+	if d.s.readSchema != nil {
+		// Only the projected columns' chunks are read; the rest of the row group stays untouched.
+		readOpts = append(readOpts, d.s.readSchema)
+	}
+	d.reader = parquetgo.NewGenericRowGroupReader[any](d.s.rowGroups[idx], readOpts...)
 	return true, nil
 }
 

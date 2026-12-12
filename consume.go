@@ -58,6 +58,17 @@ func ConsumeReaderAt(
 	}
 	defer func() { _ = release() }()
 
+	return consumeOpened(ctx, cfg, src, newConsumer)
+}
+
+// consumeOpened feeds the records of src, whose compression and format are already resolved in cfg,
+// to consumers.
+func consumeOpened(
+	ctx context.Context,
+	cfg options.Config,
+	src Source,
+	newConsumer func() (RecordConsumer, error),
+) (Result, error) {
 	support, ok := formatSupportFor(cfg.InputFormat)
 	if !ok || support.newRecordDecoder == nil {
 		return Result{}, errNoRecordDecoder(cfg.InputFormat)

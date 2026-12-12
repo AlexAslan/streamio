@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio"
+	"github.com/AlexAslan/streamio/record"
 )
 
 // statsNDJSON has an empty string and a null, so both flavors of "empty" have to be handled the
@@ -285,6 +288,60 @@ func TestProfileFile_ParquetTemporalsAndMapsMatchTheirTextRendering(t *testing.T
 	assert.Equal(t, "v", got["attributes.k"].TopValues[0].Value)
 }
 
+// keepAll keeps every record. Configuring it rules column projection out, so a profile taken with
+// it is the full-decode answer to compare a projected one against.
+type keepAll struct{}
+
+func (keepAll) Keep(record.Record) (bool, error) { return true, nil }
+
+// TestProfileFile_ParquetColumnProjectionMatchesFullDecode checks that reading only the named
+// Parquet columns profiles them exactly as reading every column does.
+func TestProfileFile_ParquetColumnProjectionMatchesFullDecode(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "typed.parquet")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w := parquetgo.NewGenericWriter[typedParquetRow](f, parquetgo.MaxRowsPerRowGroup(2))
+	rows := make([]typedParquetRow, 0, 7)
+	for i := range 7 {
+		rows = append(rows, typedParquetRow{
+			Name: fmt.Sprintf("n%d", i%3), TSMillis: 1_704_067_200_000 + int64(i)*1000, Day: 19723 + int32(i%2),
+			Score: float64(i % 4), Attributes: map[string]string{"k": strconv.Itoa(i % 2), "j": "w"},
+		})
+	}
+	_, err = w.Write(rows)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+
+	for _, columns := range [][]string{
+		{"name"},
+		{"score", "day"},
+		{"attributes"},
+		{"attributes.k"},
+		{"name", "attributes.j", "missing"},
+		{"missing"},
+	} {
+		t.Run(strings.Join(columns, ","), func(t *testing.T) {
+			t.Parallel()
+
+			keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
+			want, wantErr := streamio.ProfileFile(context.Background(), path,
+				streamio.WithProfileColumns(columns...), streamio.WithRowFilter(keepEverything))
+			require.NoError(t, wantErr)
+
+			for _, workers := range []int{1, 3} {
+				got, gotErr := streamio.ProfileFile(context.Background(), path,
+					streamio.WithProfileColumns(columns...), streamio.WithParallelWorkers(workers))
+				require.NoError(t, gotErr)
+				assert.Equal(t, want.Records, got.Records)
+				assert.ElementsMatch(t, want.Columns, got.Columns, "workers=%d", workers)
+			}
+		})
+	}
+}
+
 func TestProfileFile_AllEmptyColumnIsReported(t *testing.T) {
 	t.Parallel()
 
@@ -360,4 +417,232 @@ func TestProfileFile_DistinctCapKeepsTheDominantValueAtAnyWorkerCount(t *testing
 		assert.Equal(t, "HOT", k.TopValues[0].Value, "workers=%d", workers)
 		assert.GreaterOrEqual(t, k.TopValues[0].Count, int64(6000), "workers=%d", workers)
 	}
+}
+
+// TestProfileFile_ReportsProgress checks the progress hook ends on the full record count and never
+// reports more bytes than the file holds.
+func TestProfileFile_ReportsProgress(t *testing.T) {
+	t.Parallel()
+
+	var sb strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&sb, "{\"id\":%d,\"name\":\"user-%d\"}\n", i, i%7)
+	}
+	path := writeTemp(t, "in.ndjson", []byte(sb.String()))
+	size := int64(sb.Len())
+
+	var mu sync.Mutex
+	var calls int
+	var lastRead, lastTotal, lastRecords int64
+	_, err := streamio.ProfileFile(context.Background(), path,
+		streamio.WithProfileProgress(func(read, total, records int64) {
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			assert.LessOrEqual(t, read, total)
+			lastRead, lastTotal, lastRecords = read, total, records
+		}))
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.GreaterOrEqual(t, calls, 1, "a final report is always made")
+	assert.Equal(t, size, lastTotal)
+	assert.Equal(t, int64(5000), lastRecords)
+	assert.Positive(t, lastRead)
+}
+
+type wideParquetRow struct {
+	Maybe *string `parquet:"maybe,optional"`
+	Opt   *int64  `parquet:"opt,optional"`
+	Word  string  `parquet:"word,dict"`
+	Plain string  `parquet:"plain"`
+	ID    int64   `parquet:"id"`
+	TsMs  int64   `parquet:"ts_ms,timestamp(millisecond)"`
+	TsUs  int64   `parquet:"ts_us,timestamp(microsecond)"`
+	U64   uint64  `parquet:"u64"`
+	F64   float64 `parquet:"f64"`
+	Day   int32   `parquet:"day,date"`
+	Small int32   `parquet:"small"`
+	F32   float32 `parquet:"f32"`
+	U8    uint8   `parquet:"u8"`
+	Flag  bool    `parquet:"flag"`
+}
+
+// writeWideParquet writes rows covering every physical type the columnar path reads, with nulls,
+// empty strings, signed zeros and NaNs, spread over several row groups.
+func writeWideParquet(t *testing.T, rows int) string {
+	t.Helper()
+
+	words := []string{"alpha", "beta", "", "gamma", "delta"}
+	floats := []float64{0, math.Copysign(0, -1), 1.5, -2.25, math.NaN(), math.Inf(1), 1e21, 0.1}
+	data := make([]wideParquetRow, rows)
+	for i := range data {
+		r := wideParquetRow{
+			ID: int64(i % 211), Small: int32(i%17 - 8), U8: uint8(i % 7), U64: uint64(i%5) << 62,
+			F32: float32(floats[i%len(floats)]), F64: floats[i%len(floats)], Flag: i%3 == 0,
+			Word: words[i%len(words)], Plain: fmt.Sprintf("p%d", i%13),
+			Day: int32(19000 + i%9), TsMs: 1_704_067_200_000 + int64(i%6)*1000, TsUs: 1_704_067_200_000_000 + int64(i%4),
+		}
+		if i%5 != 0 {
+			s := words[i%len(words)]
+			r.Maybe = &s
+		}
+		if i%4 != 0 {
+			v := int64(i % 9)
+			r.Opt = &v
+		}
+		data[i] = r
+	}
+
+	path := filepath.Join(t.TempDir(), "wide.parquet")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w := parquetgo.NewGenericWriter[wideParquetRow](f, parquetgo.MaxRowsPerRowGroup(700))
+	_, err = w.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+	return path
+}
+
+// TestProfileFile_ParquetColumnarMatchesRecords checks the column-wise path gives exactly the
+// profile the record path does, for every physical type, null, empty string and signed zero.
+func TestProfileFile_ParquetColumnarMatchesRecords(t *testing.T) {
+	t.Parallel()
+
+	path := writeWideParquet(t, 2500)
+	// A filter needs records, so it keeps the run on the record path.
+	keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
+
+	want, err := streamio.ProfileFile(context.Background(), path, streamio.WithRowFilter(keepEverything))
+	require.NoError(t, err)
+	require.Len(t, want.Columns, 14)
+
+	for _, workers := range []int{1, 3} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+
+			got, gotErr := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
+			require.NoError(t, gotErr)
+
+			assert.Equal(t, want.Records, got.Records)
+			assert.ElementsMatch(t, want.Columns, got.Columns)
+		})
+	}
+}
+
+//nolint:govet // The field order is the file's column order.
+type pagedParquetRow struct {
+	DictString *string  `parquet:"dict_string,optional,dict"`
+	DictInt    int64    `parquet:"dict_int,dict"`
+	DictFloat  float64  `parquet:"dict_float,dict"`
+	Fixed      [4]byte  `parquet:"fixed"`
+	FixedDict  [4]byte  `parquet:"fixed_dict,dict"`
+	AllNull    *int64   `parquet:"all_null,optional"`
+	Skew       string   `parquet:"skew,dict"`
+	OptFloat   *float32 `parquet:"opt_float,optional"`
+}
+
+// writePagedParquet writes rows with tiny pages and row groups, so each column chunk holds several
+// pages (and a dictionary that falls back to plain), plus nulls, fixed-width byte arrays and a column
+// of nothing but nulls.
+func writePagedParquet(t *testing.T, rows int) string {
+	t.Helper()
+
+	data := make([]pagedParquetRow, rows)
+	for i := range data {
+		r := pagedParquetRow{
+			DictInt: int64(i%37) - 10, DictFloat: float64(i%11) / 4,
+			Fixed: [4]byte{byte(i % 5), 1, 2, 3}, FixedDict: [4]byte{byte(i % 3), 0, 0, byte(i % 2)},
+			Skew: "HOT",
+		}
+		if i%7 == 0 {
+			r.Skew = fmt.Sprintf("rare-%d", i)
+		}
+		if i%4 != 0 {
+			s := fmt.Sprintf("s%d", i%900)
+			r.DictString = &s
+		}
+		if i%3 != 0 {
+			f := float32(i%13) / 8
+			r.OptFloat = &f
+		}
+		data[i] = r
+	}
+
+	path := filepath.Join(t.TempDir(), "paged.parquet")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w := parquetgo.NewGenericWriter[pagedParquetRow](f,
+		parquetgo.MaxRowsPerRowGroup(1500), parquetgo.PageBufferSize(512))
+	_, err = w.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+	return path
+}
+
+// TestProfileFile_ParquetColumnarMatchesRecordsAcrossPagesAndDictionaries covers dictionary and
+// fixed-width columns, nulls, a column with no values, and chunks of many small pages.
+func TestProfileFile_ParquetColumnarMatchesRecordsAcrossPagesAndDictionaries(t *testing.T) {
+	t.Parallel()
+
+	path := writePagedParquet(t, 9000)
+	keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
+
+	want, err := streamio.ProfileFile(context.Background(), path, streamio.WithRowFilter(keepEverything))
+	require.NoError(t, err)
+
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+
+			got, gotErr := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
+			require.NoError(t, gotErr)
+
+			assert.Equal(t, want.Records, got.Records)
+			assert.ElementsMatch(t, want.Columns, got.Columns)
+		})
+	}
+}
+
+// TestProfileFile_ParquetColumnarKeepsTheBoundsOnceSaturated checks that weighted dictionary counts
+// fed into a full counter still keep the dominant value and honest error bounds.
+func TestProfileFile_ParquetColumnarKeepsTheBoundsOnceSaturated(t *testing.T) {
+	t.Parallel()
+
+	path := writePagedParquet(t, 9000)
+	hot := int64(9000 - (9000+6)/7)
+
+	for _, workers := range []int{1, 4} {
+		got, err := streamio.ProfileFile(context.Background(), path,
+			streamio.WithProfileMaxDistinct(20), streamio.WithParallelWorkers(workers))
+		require.NoError(t, err)
+
+		skew := byName(got)["skew"]
+		assert.Equal(t, int64(9000), skew.NonEmpty, "workers=%d", workers)
+		assert.False(t, skew.DistinctExact, "workers=%d", workers)
+		require.NotEmpty(t, skew.TopValues)
+		assert.Equal(t, "HOT", skew.TopValues[0].Value, "workers=%d", workers)
+		assert.GreaterOrEqual(t, skew.TopValues[0].Count, hot, "workers=%d", workers)
+		assert.LessOrEqual(t, skew.TopValues[0].Count-skew.TopValues[0].MaxError, hot, "workers=%d", workers)
+	}
+}
+
+// TestProfileFile_ParquetWithNoRows checks an empty file profiles as empty rather than failing.
+func TestProfileFile_ParquetWithNoRows(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "empty.parquet")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w := parquetgo.NewGenericWriter[pagedParquetRow](f)
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+
+	got, err := streamio.ProfileFile(context.Background(), path)
+
+	require.NoError(t, err)
+	assert.Zero(t, got.Records)
 }

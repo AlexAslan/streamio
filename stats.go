@@ -2,9 +2,15 @@ package streamio
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
+	"sync/atomic"
+	"time"
 
+	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/options"
+	"github.com/AlexAslan/streamio/internal/pool"
 	"github.com/AlexAslan/streamio/internal/profile"
 )
 
@@ -66,8 +72,9 @@ type Profile struct {
 // record counts once, from its first occurrence. A value counts under the text it renders as, so
 // the number 1 and the string "1" are one value, and a list counts under the single value "[list]".
 //
-// Each decode worker tracks up to WithProfileMaxDistinct values per attribute exactly, then falls
-// back to approximate heavy-hitter counting; non-empty counts stay exact either way. Columns are
+// Up to WithProfileMaxDistinct values per attribute are tracked exactly (shared across the decode
+// workers, each tracking at least 10,000), then it falls back to approximate heavy-hitter counting;
+// non-empty counts stay exact either way. Columns are
 // reported in first-seen order, which for NDJSON whose keys differ between records can vary with
 // the worker count.
 func ProfileFile(ctx context.Context, path string, opts ...Option) (Profile, error) {
@@ -95,6 +102,12 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 		return Profile{}, cfg.OptionErr
 	}
 
+	// Naming columns lets a Parquet input skip reading the others. A filter or transform may need a
+	// column that was not named, so any of them keeps every column.
+	if len(cfg.Profile.Columns) > 0 && !cfg.NeedsRecords() {
+		cfg.Parquet.Columns = cfg.Profile.Columns
+	}
+
 	set := profile.NewSet(profile.Config{
 		Columns:     cfg.Profile.Columns,
 		TopN:        cfg.Profile.TopN,
@@ -102,7 +115,15 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 	})
 	newCollector := func() (RecordConsumer, error) { return set.NewCollector() }
 
-	result, err := ConsumeReaderAt(ctx, src, newCollector, opts...)
+	stopProgress := func() {}
+	if report := cfg.Profile.Progress; report != nil {
+		counted := &countingReaderAt{r: src.Reader}
+		src.Reader = counted
+		stopProgress = reportProgress(report, counted, src.Size, set)
+	}
+
+	stats, err := profileInput(ctx, src, cfg, set, newCollector)
+	stopProgress()
 	if err != nil {
 		return Profile{}, err
 	}
@@ -110,9 +131,9 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 	merged := set.Merge()
 	out := Profile{
 		Records:          merged.Records,
-		RowsSkipped:      result.Stats.RowsSkipped,
-		PredicateMisses:  result.Stats.PredicateMisses,
-		UnseenColumns:    result.Stats.UnseenColumns,
+		RowsSkipped:      stats.RowsSkipped,
+		PredicateMisses:  stats.PredicateMisses,
+		UnseenColumns:    stats.UnseenColumns,
 		ColumnsTruncated: merged.ColumnsTruncated,
 		Columns:          make([]ColumnStats, 0, len(merged.Columns)),
 	}
@@ -131,4 +152,102 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 		out.Columns = append(out.Columns, cs)
 	}
 	return out, nil
+}
+
+// progressInterval is how often a profile reports its progress.
+const progressInterval = 500 * time.Millisecond
+
+// countingReaderAt counts the bytes read through it.
+type countingReaderAt struct {
+	r    io.ReaderAt
+	read atomic.Int64
+}
+
+func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.r.ReadAt(p, off)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+// reportProgress calls report on a ticker until the returned stop function is called, which makes
+// one last report and waits for the goroutine to finish.
+func reportProgress(
+	report func(bytesRead, totalBytes, records int64), c *countingReaderAt, total int64, set *profile.Set,
+) func() {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	call := func() {
+		// Parquet re-reads its footer and index, so the count can pass the size.
+		report(min(c.read.Load(), total), total, set.Records())
+	}
+
+	go func() {
+		defer close(finished)
+		ticker := time.NewTicker(progressInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				call()
+			case <-done:
+				call()
+				return
+			}
+		}
+	}()
+
+	return func() {
+		close(done)
+		<-finished
+	}
+}
+
+// profileInput counts src into set. It reads the input column by column when its format can and
+// nothing needs records, which skips building a record per row, and as records otherwise.
+func profileInput(
+	ctx context.Context,
+	src Source,
+	cfg options.Config,
+	set *profile.Set,
+	newCollector func() (RecordConsumer, error),
+) (options.Stats, error) {
+	src, release, err := openInput(ctx, src, &cfg)
+	if err != nil {
+		return options.Stats{}, err
+	}
+	defer func() { _ = release() }()
+
+	if !cfg.NeedsRecords() {
+		if support, ok := formatSupportFor(cfg.InputFormat); ok && support.newColumnDecoder != nil {
+			handled, colErr := profileColumns(ctx, cfg, src, support, set)
+			if handled {
+				return options.Stats{}, colErr
+			}
+		}
+	}
+
+	result, err := consumeOpened(ctx, cfg, src, newCollector)
+	return result.Stats, err
+}
+
+// profileColumns counts src column by column. handled is false when the input's shape needs records,
+// in which case nothing has been counted.
+func profileColumns(
+	ctx context.Context,
+	cfg options.Config,
+	src Source,
+	support formatSupport,
+	set *profile.Set,
+) (bool, error) {
+	dec, err := support.newColumnDecoder(cfg, src)
+	if errors.Is(err, formatio.ErrNotColumnar) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	defer dec.Close()
+
+	newSink := func() (formatio.ColumnSink, error) { return set.NewCollector() }
+	return true, pool.RunColumns(ctx, cfg.Run.Workers, dec, newSink)
 }

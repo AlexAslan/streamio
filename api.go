@@ -168,8 +168,17 @@ func WithProfileTopN(n int) Option {
 	return options.WithProfileTopN(n)
 }
 
-// WithProfileMaxDistinct caps how many distinct values each decode worker counts exactly per
-// attribute, bounding memory on high-cardinality columns. n<=0 falls back to the default of 100,000.
+// WithProfileProgress calls fn about twice a second while ProfileFile or ProfileReaderAt runs, with
+// how many bytes of the input have been read, the input's total size, and how many records have been
+// counted. Bytes are measured at the input as given, so a compressed file reports its compressed
+// progress. fn runs on its own goroutine and is called one last time when the profile finishes.
+func WithProfileProgress(fn func(bytesRead, totalBytes, records int64)) Option {
+	return options.WithProfileProgress(fn)
+}
+
+// WithProfileMaxDistinct caps how many distinct values are counted exactly per attribute, shared
+// across the decode workers (each counts at least 10,000), bounding memory on high-cardinality
+// columns. n<=0 falls back to the default of 100,000.
 func WithProfileMaxDistinct(n int) Option {
 	return options.WithProfileMaxDistinct(n)
 }
