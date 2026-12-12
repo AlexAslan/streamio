@@ -15,8 +15,8 @@ non-trivial changes — it documents *why* the code is shaped the way it is, not
 - `internal/jsonio` — NDJSON decode/encode, raw source.
 - `internal/parquetio` — Parquet decode/encode, raw source, row-group extraction.
 - `internal/csvio` — CSV and TSV decode/encode, raw source (one package, delimiter-parameterized).
-- `record` — canonical format-neutral row type (`Record`, `Field`, `Value`); public (experimental) so
-  custom pipeline stages can use it.
+- `record` — canonical format-neutral row type (`Record`, `Field`, `Value`) and its column-wise sibling
+  (`Batch`, `Column`); public (experimental) so custom pipeline stages and consumers can use them.
 - `internal/formatio` — the generic cross-format seam (`RecordDecoder`/`RecordEncoder` interfaces).
 - `internal/options` — functional options, config, transforms.
 - `cmd/streamio/` — the `streamio` CLI (cobra-based).
@@ -51,6 +51,13 @@ strict linter set (including `gocritic`, `revive`, `err113`, `wrapcheck`-adjacen
   when the format has a native column decoder (Parquet and Arrow) and no filter or transform needs
   records; otherwise it uses the record path. `TestProfileFile_ParquetColumnarMatchesRecords` and its Arrow twin pin
   the two to the same result — keep it passing when touching either.
+- **`ConsumeColumns` is the second exception.** A consumer that builds its own per-row output (the
+  OpenTelemetry receiver, for one) reads typed column vectors (`record.Batch`, `formatio.BatchDecoder`)
+  instead of a `record.Record` per row, which skips parquet-go's per-row value lists. It is read-only
+  and has no encoder, so it does not fork any conversion; a filter or transform, or a shape the
+  decoder can't take, returns `ErrNotColumnar` and the caller uses `ConsumeFile`.
+  `TestConsumeColumns_MatchesRecords` pins the two paths to the same rows; keep it passing when
+  touching either.
 - **`formatio.SplittableRecordDecoder`** lets a decoder hand out per-worker scratch and share a
   work queue; implement it for any new decoder that can be parallelized, but respect that the
   natural claim unit (chunk, row group) caps worker count.

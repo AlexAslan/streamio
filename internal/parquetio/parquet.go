@@ -16,6 +16,7 @@ type columnMeta struct {
 	logicalType *format.LogicalType
 	kind        parquetgo.Kind
 	repeated    bool
+	optional    bool
 }
 
 // sharedState is read-only once built and shared by every decode worker.

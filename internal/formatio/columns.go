@@ -3,6 +3,8 @@ package formatio
 import (
 	"context"
 	"errors"
+
+	"github.com/AlexAslan/streamio/record"
 )
 
 // ErrNotColumnar is returned when an input can't be read column by column, so the caller should
@@ -58,4 +60,28 @@ type SplittableColumnDecoder interface {
 	ColumnDecoder
 	// Split returns up to limit decoders, this one first.
 	Split(limit int) []ColumnDecoder
+}
+
+// BatchSink receives a batch decoder's output.
+type BatchSink interface {
+	// ConsumeBatch takes a run of rows stored column by column.
+	ConsumeBatch(batch record.Batch) error
+}
+
+// BatchDecoder reads a file as row-aligned batches of typed column vectors, one unit of work (a
+// row group, say) at a time.
+type BatchDecoder interface {
+	// NextUnit claims the next unit of this decoder's share and calls fn with each batch of its
+	// rows, returning the unit's row count, or io.EOF once nothing is left.
+	NextUnit(ctx context.Context, fn func(record.Batch) error) (rows int64, err error)
+	// Close releases what the decoder holds.
+	Close() error
+}
+
+// SplittableBatchDecoder is a BatchDecoder that can hand out several decoders over the same input,
+// dividing its units of work between them.
+type SplittableBatchDecoder interface {
+	BatchDecoder
+	// Split returns up to limit decoders, this one first.
+	Split(limit int) []BatchDecoder
 }
