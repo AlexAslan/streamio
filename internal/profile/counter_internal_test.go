@@ -114,7 +114,7 @@ func TestCounter_CompactsAbandonedKeySpace(t *testing.T) {
 		live += int(c.caps[e])
 	}
 	assert.Len(t, c.arena, live+c.waste)
-	assert.Less(t, len(c.arena), 8*live+compactMinArena*2, "arena kept far more than the live keys need")
+	assert.Less(t, len(c.arena), 3*live+compactMinArena*2, "arena kept far more than the live keys need")
 }
 
 // checkRanks fails unless the stream summary agrees with the counts: every entry sits in the bucket
@@ -152,7 +152,12 @@ func TestCounter_RanksStayConsistentWithWeightedAdds(t *testing.T) {
 		state ^= state >> 7
 		state ^= state << 17
 		key := []byte(strconv.Itoa(int(state % 400)))
-		c.addN(key, int64(state>>20%7)+1)
+		// Mostly small weights, with the occasional big jump past several buckets.
+		weight := int64(state>>20%7) + 1
+		if state>>40%11 == 0 {
+			weight += int64(state >> 44 % 900)
+		}
+		c.addN(key, weight)
 		if i > 100 && i%97 == 0 {
 			checkRanks(t, &c)
 		}

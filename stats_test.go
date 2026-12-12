@@ -531,3 +531,118 @@ func TestProfileFile_ParquetColumnarMatchesRecords(t *testing.T) {
 		})
 	}
 }
+
+//nolint:govet // The field order is the file's column order.
+type pagedParquetRow struct {
+	DictString *string  `parquet:"dict_string,optional,dict"`
+	DictInt    int64    `parquet:"dict_int,dict"`
+	DictFloat  float64  `parquet:"dict_float,dict"`
+	Fixed      [4]byte  `parquet:"fixed"`
+	FixedDict  [4]byte  `parquet:"fixed_dict,dict"`
+	AllNull    *int64   `parquet:"all_null,optional"`
+	Skew       string   `parquet:"skew,dict"`
+	OptFloat   *float32 `parquet:"opt_float,optional"`
+}
+
+// writePagedParquet writes rows with tiny pages and row groups, so each column chunk holds several
+// pages (and a dictionary that falls back to plain), plus nulls, fixed-width byte arrays and a column
+// of nothing but nulls.
+func writePagedParquet(t *testing.T, rows int) string {
+	t.Helper()
+
+	data := make([]pagedParquetRow, rows)
+	for i := range data {
+		r := pagedParquetRow{
+			DictInt: int64(i%37) - 10, DictFloat: float64(i%11) / 4,
+			Fixed: [4]byte{byte(i % 5), 1, 2, 3}, FixedDict: [4]byte{byte(i % 3), 0, 0, byte(i % 2)},
+			Skew: "HOT",
+		}
+		if i%7 == 0 {
+			r.Skew = fmt.Sprintf("rare-%d", i)
+		}
+		if i%4 != 0 {
+			s := fmt.Sprintf("s%d", i%900)
+			r.DictString = &s
+		}
+		if i%3 != 0 {
+			f := float32(i%13) / 8
+			r.OptFloat = &f
+		}
+		data[i] = r
+	}
+
+	path := filepath.Join(t.TempDir(), "paged.parquet")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w := parquetgo.NewGenericWriter[pagedParquetRow](f,
+		parquetgo.MaxRowsPerRowGroup(1500), parquetgo.PageBufferSize(512))
+	_, err = w.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+	return path
+}
+
+// TestProfileFile_ParquetColumnarMatchesRecordsAcrossPagesAndDictionaries covers dictionary and
+// fixed-width columns, nulls, a column with no values, and chunks of many small pages.
+func TestProfileFile_ParquetColumnarMatchesRecordsAcrossPagesAndDictionaries(t *testing.T) {
+	t.Parallel()
+
+	path := writePagedParquet(t, 9000)
+	keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
+
+	want, err := streamio.ProfileFile(context.Background(), path, streamio.WithRowFilter(keepEverything))
+	require.NoError(t, err)
+
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+
+			got, gotErr := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
+			require.NoError(t, gotErr)
+
+			assert.Equal(t, want.Records, got.Records)
+			assert.ElementsMatch(t, want.Columns, got.Columns)
+		})
+	}
+}
+
+// TestProfileFile_ParquetColumnarKeepsTheBoundsOnceSaturated checks that weighted dictionary counts
+// fed into a full counter still keep the dominant value and honest error bounds.
+func TestProfileFile_ParquetColumnarKeepsTheBoundsOnceSaturated(t *testing.T) {
+	t.Parallel()
+
+	path := writePagedParquet(t, 9000)
+	hot := int64(9000 - (9000+6)/7)
+
+	for _, workers := range []int{1, 4} {
+		got, err := streamio.ProfileFile(context.Background(), path,
+			streamio.WithProfileMaxDistinct(20), streamio.WithParallelWorkers(workers))
+		require.NoError(t, err)
+
+		skew := byName(got)["skew"]
+		assert.Equal(t, int64(9000), skew.NonEmpty, "workers=%d", workers)
+		assert.False(t, skew.DistinctExact, "workers=%d", workers)
+		require.NotEmpty(t, skew.TopValues)
+		assert.Equal(t, "HOT", skew.TopValues[0].Value, "workers=%d", workers)
+		assert.GreaterOrEqual(t, skew.TopValues[0].Count, hot, "workers=%d", workers)
+		assert.LessOrEqual(t, skew.TopValues[0].Count-skew.TopValues[0].MaxError, hot, "workers=%d", workers)
+	}
+}
+
+// TestProfileFile_ParquetWithNoRows checks an empty file profiles as empty rather than failing.
+func TestProfileFile_ParquetWithNoRows(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "empty.parquet")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w := parquetgo.NewGenericWriter[pagedParquetRow](f)
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+
+	got, err := streamio.ProfileFile(context.Background(), path)
+
+	require.NoError(t, err)
+	assert.Zero(t, got.Records)
+}

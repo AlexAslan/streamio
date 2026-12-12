@@ -384,6 +384,10 @@ Non-empty counts and percentages stay exact. The approximation suits *skewed* co
 values dominate and survive the limit; a column of unique ids has nothing meaningful to rank, as the
 output shows. `country` is below the limit and stays exact.
 
+Which entries survive among equally-counted values can depend on `--workers`, because each worker
+counts its own share before the results merge. The error bounds hold for any worker count; use
+`--workers 1` when you need the same approximate output on every run.
+
 ### Awkward values are made safe to print
 
 ```

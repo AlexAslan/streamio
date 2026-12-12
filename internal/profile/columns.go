@@ -32,38 +32,54 @@ func (c *Collector) ConsumeColumn(col formatio.Column) error {
 		return errMixedColumn
 	}
 
-	weighted := col.Weights != nil
-	var key [8]byte
-	var present, empty int64
-
+	var present int64
 	if fixed {
-		for i, v := range col.Fixed {
-			binary.LittleEndian.PutUint64(key[:], v)
-			n := int64(1)
-			if weighted {
-				n = col.Weights[i]
-			}
-			present += n
-			target.counts.addN(key[:], n)
-		}
+		present = countFixed(&target.counts, col)
 	} else {
-		for i := range len(col.Offsets) - 1 {
-			value := col.Data[col.Offsets[i]:col.Offsets[i+1]]
-			n := int64(1)
-			if weighted {
-				n = col.Weights[i]
-			}
-			if len(value) == 0 {
-				empty += n
-				continue
-			}
-			present += n
-			target.counts.addN(value, n)
-		}
+		present = countBytes(&target.counts, col)
 	}
-
 	target.nonEmpty += present
 	return nil
+}
+
+// weightAt is how many times key i was seen: one, unless the column carries weights.
+func weightAt(col formatio.Column, i int) int64 {
+	if col.Weights == nil {
+		return 1
+	}
+	return col.Weights[i]
+}
+
+// countFixed counts a column of fixed-width values and returns how many were present. A weight of
+// zero or less means the key was not seen, and counting it would break the counter's ordering.
+func countFixed(counts *counter, col formatio.Column) int64 {
+	var key [8]byte
+	var present int64
+	for i, v := range col.Fixed {
+		n := weightAt(col, i)
+		if n <= 0 {
+			continue
+		}
+		binary.LittleEndian.PutUint64(key[:], v)
+		present += n
+		counts.addN(key[:], n)
+	}
+	return present
+}
+
+// countBytes counts a column of byte strings and returns how many non-empty ones were present.
+func countBytes(counts *counter, col formatio.Column) int64 {
+	var present int64
+	for i := range len(col.Offsets) - 1 {
+		value := col.Data[col.Offsets[i]:col.Offsets[i+1]]
+		n := weightAt(col, i)
+		if len(value) == 0 || n <= 0 {
+			continue
+		}
+		present += n
+		counts.addN(value, n)
+	}
+	return present
 }
 
 // textCounts returns col's counts keyed by the text they render as, with whether they are

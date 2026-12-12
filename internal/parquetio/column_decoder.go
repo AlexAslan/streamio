@@ -3,6 +3,7 @@ package parquetio
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/bits"
@@ -13,6 +14,9 @@ import (
 	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/options"
 )
+
+// errCorruptDictionary reports a dictionary-encoded page whose indexes point outside its dictionary.
+var errCorruptDictionary = errors.New("parquet: corrupt dictionary page")
 
 // columnDecoder reads row groups column by column, handing each page's values on as typed vectors
 // rather than building a record per row. It implements formatio.SplittableColumnDecoder.
@@ -121,7 +125,10 @@ func (d *columnDecoder) readChunk(
 			Rows:   int(page.NumValues()),
 			Nulls:  int(page.NumNulls()),
 		}
-		d.fill(&col, page, d.s.columnMeta[leaf].kind)
+		if err = d.fill(&col, page, d.s.columnMeta[leaf].kind); err != nil {
+			parquetgo.Release(page)
+			return fmt.Errorf("column %q: %w", col.Name, err)
+		}
 		err = fn(col)
 		parquetgo.Release(page)
 		if err != nil {
@@ -132,12 +139,11 @@ func (d *columnDecoder) readChunk(
 
 // fill points col's vectors at page's values, counting a dictionary page's indexes down to the
 // distinct values it uses.
-func (d *columnDecoder) fill(col *formatio.Column, page parquetgo.Page, kind parquetgo.Kind) {
+func (d *columnDecoder) fill(col *formatio.Column, page parquetgo.Page, kind parquetgo.Kind) error {
 	data := page.Data()
 
 	if dict := page.Dictionary(); dict != nil {
-		d.fillDictionary(col, dict, data.Int32(), kind)
-		return
+		return d.fillDictionary(col, dict, data.Int32(), kind)
 	}
 
 	switch kind { //nolint:exhaustive // Int96 and the like are declined by newColumnDecoder.
@@ -180,6 +186,7 @@ func (d *columnDecoder) fill(col *formatio.Column, page parquetgo.Page, kind par
 		}
 		col.Data, col.Offsets = bytes, d.offsets
 	}
+	return nil
 }
 
 // fillBooleans passes on the two values with how often each occurs, leaving out one that never does.
@@ -206,13 +213,20 @@ func (d *columnDecoder) fillBooleans(col *formatio.Column, packed []byte, count 
 // each with its count.
 func (d *columnDecoder) fillDictionary(
 	col *formatio.Column, dict parquetgo.Dictionary, indexes []int32, kind parquetgo.Kind,
-) {
+) error {
 	if size := dict.Len(); size > len(d.dictCounts) {
 		d.dictCounts = append(d.dictCounts, make([]int64, size-len(d.dictCounts))...)
 	}
 
 	d.used = d.used[:0]
 	for _, ix := range indexes {
+		if ix < 0 || int(ix) >= dict.Len() {
+			// A corrupt page: clear what was counted so the next page starts clean.
+			for _, used := range d.used {
+				d.dictCounts[used] = 0
+			}
+			return fmt.Errorf("%w: dictionary index %d outside %d entries", errCorruptDictionary, ix, dict.Len())
+		}
 		if d.dictCounts[ix] == 0 {
 			d.used = append(d.used, ix)
 		}
@@ -237,9 +251,10 @@ func (d *columnDecoder) fillDictionary(
 	col.Weights = d.weights
 	if fixed {
 		col.Fixed, col.Offsets = d.fixed, nil
-		return
+		return nil
 	}
 	col.Data, col.Offsets = d.keyData, d.offsets
+	return nil
 }
 
 // fixedBits is the 64-bit pattern a signed integer is counted under.

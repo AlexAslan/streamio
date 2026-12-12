@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/bits"
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -178,31 +179,95 @@ func (d *columnDecoder) fill(col *formatio.Column, arr arrow.Array, kind record.
 	return nil
 }
 
-// fillBytes copies arr's non-null strings or binaries into one buffer with offsets.
+// fillBytes points col at arr's non-null strings or binaries. With no nulls it uses the array's own
+// bytes and only rebases the offsets, and otherwise it copies the non-null values into one buffer.
 func (d *columnDecoder) fillBytes(col *formatio.Column, arr arrow.Array) {
+	if arr.NullN() == 0 && d.fillBytesInPlace(col, arr) {
+		return
+	}
+
 	d.data, d.offsets = d.data[:0], append(d.offsets[:0], 0)
 	for i := range arr.Len() {
 		if arr.IsNull(i) {
 			continue
 		}
-		d.data = append(d.data, bytesValue(arr, i).Str...)
+		d.data = appendBytesAt(d.data, arr, i)
 		d.offsets = append(d.offsets, uint32(len(d.data))) //nolint:gosec // Bounded by a batch's size.
 	}
 	col.Data, col.Offsets = d.data, d.offsets
 }
 
+// fillBytesInPlace is fillBytes without the copy, reporting false for an array it can't do that for.
+func (d *columnDecoder) fillBytesInPlace(col *formatio.Column, arr arrow.Array) bool {
+	var ok bool
+	switch a := arr.(type) {
+	case *array.String:
+		d.offsets, ok = rebase(d.offsets[:0], a.ValueOffsets())
+		col.Data = a.ValueBytes()
+	case *array.Binary:
+		d.offsets, ok = rebase(d.offsets[:0], a.ValueOffsets())
+		col.Data = a.ValueBytes()
+	case *array.LargeString:
+		d.offsets, ok = rebase(d.offsets[:0], a.ValueOffsets())
+		col.Data = a.ValueBytes()
+	case *array.LargeBinary:
+		d.offsets, ok = rebase(d.offsets[:0], a.ValueOffsets())
+		col.Data = a.ValueBytes()
+	}
+	col.Offsets = d.offsets
+	return ok
+}
+
+// rebase writes offsets into dst relative to the first one, which is where a sliced array's bytes
+// begin. It reports false if they do not fit in 32 bits.
+func rebase[T int32 | int64](dst []uint32, offsets []T) ([]uint32, bool) {
+	if len(offsets) == 0 || int64(offsets[len(offsets)-1]-offsets[0]) > math.MaxUint32 {
+		return dst, false
+	}
+	base := offsets[0]
+	for _, o := range offsets {
+		dst = append(dst, uint32(o-base))
+	}
+	return dst, true
+}
+
+// appendBytesAt appends the string or binary at row i without allocating.
+func appendBytesAt(dst []byte, arr arrow.Array, i int) []byte {
+	switch a := arr.(type) {
+	case *array.String:
+		return append(dst, a.Value(i)...)
+	case *array.LargeString:
+		return append(dst, a.Value(i)...)
+	case *array.Binary:
+		return append(dst, a.Value(i)...)
+	case *array.LargeBinary:
+		return append(dst, a.Value(i)...)
+	default:
+		return append(dst, arr.ValueStr(i)...)
+	}
+}
+
 // fillBooleans passes on the two values with how often each occurs, leaving out one that never does.
 func (d *columnDecoder) fillBooleans(col *formatio.Column, a *array.Boolean) {
-	var ones, zeros int64
-	for i := range a.Len() {
-		switch {
-		case a.IsNull(i):
-		case a.Value(i):
-			ones++
-		default:
-			zeros++
+	present, ones := a.Len()-a.NullN(), int64(0)
+	if buf := a.Data().Buffers()[1]; a.NullN() == 0 && a.Data().Offset() == 0 && buf != nil {
+		// Whole bytes by popcount, then the bits left in the last one.
+		bitmap := buf.Bytes()
+		full := a.Len() / bitsPerByte
+		for _, b := range bitmap[:full] {
+			ones += int64(bits.OnesCount8(b))
+		}
+		if rest := a.Len() % bitsPerByte; rest > 0 {
+			ones += int64(bits.OnesCount8(bitmap[full] & (1<<rest - 1)))
+		}
+	} else {
+		for i := range a.Len() {
+			if !a.IsNull(i) && a.Value(i) {
+				ones++
+			}
 		}
 	}
+	zeros := int64(present) - ones
 
 	d.fixed, d.weights = d.fixed[:0], d.weights[:0]
 	if zeros > 0 {
@@ -213,6 +278,8 @@ func (d *columnDecoder) fillBooleans(col *formatio.Column, a *array.Boolean) {
 	}
 	col.Fixed, col.Weights = d.fixed, d.weights
 }
+
+const bitsPerByte = 8
 
 type integer interface {
 	~int8 | ~int16 | ~int32 | ~int64 | ~uint8 | ~uint16 | ~uint32 | ~uint64

@@ -131,3 +131,72 @@ func TestProfileFile_ArrowColumnProjectionMatchesRecords(t *testing.T) {
 	assert.Equal(t, want.Records, got.Records)
 	assert.ElementsMatch(t, want.Columns, got.Columns)
 }
+
+// writeEdgeArrow writes columns the wide fixture leaves out: large strings and binaries, a column of
+// nothing but nulls, negative dates, an all-true boolean, and batches that are slices of larger ones.
+func writeEdgeArrow(t *testing.T) string {
+	t.Helper()
+
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "big", Type: arrow.BinaryTypes.LargeString, Nullable: true},
+		{Name: "bigbin", Type: arrow.BinaryTypes.LargeBinary, Nullable: true},
+		{Name: "none", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "old", Type: arrow.FixedWidthTypes.Date64, Nullable: true},
+		{Name: "yes", Type: arrow.FixedWidthTypes.Boolean, Nullable: true},
+		{Name: "word", Type: arrow.BinaryTypes.String, Nullable: true},
+	}, nil)
+
+	path := filepath.Join(t.TempDir(), "edge.arrow")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w, err := ipc.NewFileWriter(f, ipc.WithSchema(schema))
+	require.NoError(t, err)
+
+	b := array.NewRecordBuilder(memory.DefaultAllocator, schema)
+	defer b.Release()
+	for i := range 60 {
+		if i%5 == 0 {
+			b.Field(0).AppendNull()
+		} else {
+			b.Field(0).(*array.LargeStringBuilder).Append(fmt.Sprintf("L%d", i%7))
+		}
+		b.Field(1).(*array.BinaryBuilder).Append([]byte{byte(i % 4)})
+		b.Field(2).AppendNull()
+		b.Field(3).(*array.Date64Builder).Append(arrow.Date64(int64(-3+i%6) * 86_400_000))
+		b.Field(4).(*array.BooleanBuilder).Append(true)
+		b.Field(5).(*array.StringBuilder).Append([]string{"a", "", "b"}[i%3])
+	}
+	rec := b.NewRecordBatch()
+	defer rec.Release()
+
+	// A whole batch, then slices that start partway through it.
+	for _, bounds := range [][2]int64{{0, 60}, {7, 30}, {13, 60}} {
+		slice := rec.NewSlice(bounds[0], bounds[1])
+		require.NoError(t, w.Write(slice))
+		slice.Release()
+	}
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+	return path
+}
+
+// TestProfileFile_ArrowColumnarMatchesRecordsOnEdgeCases covers large variants, sliced batches,
+// negative dates, an all-null column and an all-true boolean.
+func TestProfileFile_ArrowColumnarMatchesRecordsOnEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	path := writeEdgeArrow(t)
+	keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
+
+	want, err := streamio.ProfileFile(context.Background(), path, streamio.WithRowFilter(keepEverything))
+	require.NoError(t, err)
+	require.Len(t, want.Columns, 6)
+
+	for _, workers := range []int{1, 3} {
+		got, gotErr := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
+		require.NoError(t, gotErr)
+
+		assert.Equal(t, want.Records, got.Records, "workers=%d", workers)
+		assert.ElementsMatch(t, want.Columns, got.Columns, "workers=%d", workers)
+	}
+}

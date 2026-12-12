@@ -149,3 +149,22 @@ func TestCollector_ConsumeColumn_AnAllNullColumnIsStillReported(t *testing.T) {
 	require.Contains(t, got, "n")
 	assert.Zero(t, got["n"].NonEmpty)
 }
+
+func TestCollector_ConsumeColumn_IgnoresKeysWithNoWeight(t *testing.T) {
+	t.Parallel()
+
+	set := profile.NewSet(profile.Config{MaxDistinct: 2})
+	c, err := set.NewCollector()
+	require.NoError(t, err)
+
+	// Enough keys to saturate the counter, so a zero weight would reach the ordering by count.
+	require.NoError(t, c.ConsumeColumn(formatio.Column{
+		Name: "n", Render: decimalRenderer{}, Rows: 12,
+		Fixed: []uint64{1, 2, 3, 4, 5, 6}, Weights: []int64{4, 0, 3, -2, 0, 5},
+	}))
+	c.CountRows(12)
+
+	got := cols(set.Merge())["n"]
+	assert.Equal(t, int64(12), got.NonEmpty)
+	assert.Equal(t, "6", got.TopValues[0].Value)
+}
