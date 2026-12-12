@@ -7,6 +7,8 @@ import (
 )
 
 // hashSeed is shared by every table, so a key hashes the same wherever it is counted.
+//
+//nolint:gochecknoglobals // A seed is immutable once made, and every table must share it.
 var hashSeed = maphash.MakeSeed()
 
 // keySlack rounds a key's storage up, so an evicted key's slot usually fits the next key.
@@ -186,10 +188,15 @@ func (c *counter) floor() int64 {
 
 // add counts one sighting of key.
 func (c *counter) add(key []byte) {
+	c.addN(key, 1)
+}
+
+// addN counts n sightings of key at once.
+func (c *counter) addN(key []byte, n int64) {
 	h := hashOf(key)
 	e, slot := c.find(h, key)
 	if e >= 0 {
-		c.n[e]++
+		c.n[e] += n
 		if c.heap != nil {
 			c.siftDown(int(c.pos[e]))
 		}
@@ -198,7 +205,7 @@ func (c *counter) add(key []byte) {
 
 	if c.heap == nil {
 		if c.size() < c.limit {
-			c.insert(slot, h, key, 1, 0)
+			c.insert(slot, h, key, n, 0)
 			return
 		}
 		c.startHeap()
@@ -207,7 +214,7 @@ func (c *counter) add(key []byte) {
 	victim := c.heap[0]
 	c.unlink(victim)
 	c.over[victim] = c.n[victim]
-	c.n[victim]++
+	c.n[victim] += n
 	c.rekey(victim, h, key)
 	c.link(victim, h, key)
 	c.siftDown(0)

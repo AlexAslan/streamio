@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -448,4 +449,84 @@ func TestProfileFile_ReportsProgress(t *testing.T) {
 	assert.Equal(t, size, lastTotal)
 	assert.Equal(t, int64(5000), lastRecords)
 	assert.Positive(t, lastRead)
+}
+
+type wideParquetRow struct {
+	Maybe *string `parquet:"maybe,optional"`
+	Opt   *int64  `parquet:"opt,optional"`
+	Word  string  `parquet:"word,dict"`
+	Plain string  `parquet:"plain"`
+	ID    int64   `parquet:"id"`
+	TsMs  int64   `parquet:"ts_ms,timestamp(millisecond)"`
+	TsUs  int64   `parquet:"ts_us,timestamp(microsecond)"`
+	U64   uint64  `parquet:"u64"`
+	F64   float64 `parquet:"f64"`
+	Day   int32   `parquet:"day,date"`
+	Small int32   `parquet:"small"`
+	F32   float32 `parquet:"f32"`
+	U8    uint8   `parquet:"u8"`
+	Flag  bool    `parquet:"flag"`
+}
+
+// writeWideParquet writes rows covering every physical type the columnar path reads, with nulls,
+// empty strings, signed zeros and NaNs, spread over several row groups.
+func writeWideParquet(t *testing.T, rows int) string {
+	t.Helper()
+
+	words := []string{"alpha", "beta", "", "gamma", "delta"}
+	floats := []float64{0, math.Copysign(0, -1), 1.5, -2.25, math.NaN(), math.Inf(1), 1e21, 0.1}
+	data := make([]wideParquetRow, rows)
+	for i := range data {
+		r := wideParquetRow{
+			ID: int64(i % 211), Small: int32(i%17 - 8), U8: uint8(i % 7), U64: uint64(i%5) << 62,
+			F32: float32(floats[i%len(floats)]), F64: floats[i%len(floats)], Flag: i%3 == 0,
+			Word: words[i%len(words)], Plain: fmt.Sprintf("p%d", i%13),
+			Day: int32(19000 + i%9), TsMs: 1_704_067_200_000 + int64(i%6)*1000, TsUs: 1_704_067_200_000_000 + int64(i%4),
+		}
+		if i%5 != 0 {
+			s := words[i%len(words)]
+			r.Maybe = &s
+		}
+		if i%4 != 0 {
+			v := int64(i % 9)
+			r.Opt = &v
+		}
+		data[i] = r
+	}
+
+	path := filepath.Join(t.TempDir(), "wide.parquet")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	w := parquetgo.NewGenericWriter[wideParquetRow](f, parquetgo.MaxRowsPerRowGroup(700))
+	_, err = w.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+	return path
+}
+
+// TestProfileFile_ParquetColumnarMatchesRecords checks the column-wise path gives exactly the
+// profile the record path does, for every physical type, null, empty string and signed zero.
+func TestProfileFile_ParquetColumnarMatchesRecords(t *testing.T) {
+	t.Parallel()
+
+	path := writeWideParquet(t, 2500)
+	// A filter needs records, so it keeps the run on the record path.
+	keepEverything := func() (streamio.RowFilter, error) { return keepAll{}, nil }
+
+	want, err := streamio.ProfileFile(context.Background(), path, streamio.WithRowFilter(keepEverything))
+	require.NoError(t, err)
+	require.Len(t, want.Columns, 14)
+
+	for _, workers := range []int{1, 3} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+
+			got, err := streamio.ProfileFile(context.Background(), path, streamio.WithParallelWorkers(workers))
+			require.NoError(t, err)
+
+			assert.Equal(t, want.Records, got.Records)
+			assert.ElementsMatch(t, want.Columns, got.Columns)
+		})
+	}
 }

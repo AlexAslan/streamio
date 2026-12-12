@@ -186,3 +186,12 @@ never under-counted. Each worker's eviction floor is kept so `Merge` can report,
 an estimate may be off (`ValueCount.MaxError`). Counts live in a compact, pointer-free hash table (flat arrays plus a key arena, `counter.go`)
 rather than a map of pointers, which is what keeps per-value memory small and GC cheap. `Merge`
 adopts the first worker's table instead of copying it and selects the top values with a bounded heap, so it costs O(distinct · log topN).
+
+## Column-wise profiling
+
+`stats` on Parquet skips the record path. A `formatio.ColumnDecoder` hands each page's values to
+`profile.Collector.ConsumeColumn` as typed vectors: fixed-width values as raw 64-bit patterns, byte
+strings as offsets into one buffer, and dictionary-encoded pages as distinct keys with counts. Values
+are counted by their raw form and rendered to text only when profiles are merged, using the same
+classification as the record decoder, so both paths give the same result. Inputs with map or nested
+columns, `--where`, or transforms use the record path.

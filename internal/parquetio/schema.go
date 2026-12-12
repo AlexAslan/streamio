@@ -10,6 +10,8 @@ func buildColumnMeta(schema *parquetgo.Schema, leafPaths [][]string) []columnMet
 	for i, path := range leafPaths {
 		if leaf, ok := schema.Lookup(path...); ok {
 			meta[i].logicalType = leaf.Node.Type().LogicalType()
+			meta[i].kind = leaf.Node.Type().Kind()
+			meta[i].repeated = leaf.Node.Repeated()
 		}
 	}
 	return meta

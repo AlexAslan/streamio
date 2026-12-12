@@ -2,12 +2,15 @@ package streamio
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"sync/atomic"
 	"time"
 
+	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/options"
+	"github.com/AlexAslan/streamio/internal/pool"
 	"github.com/AlexAslan/streamio/internal/profile"
 )
 
@@ -101,7 +104,7 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 	// Naming columns lets a Parquet input skip reading the others. A filter or transform may need a
 	// column that was not named, so any of them keeps every column.
 	if len(cfg.Profile.Columns) > 0 && !cfg.NeedsRecords() {
-		opts = append(opts[:len(opts):len(opts)], options.WithParquetColumns(cfg.Profile.Columns...))
+		cfg.Parquet.Columns = cfg.Profile.Columns
 	}
 
 	set := profile.NewSet(profile.Config{
@@ -118,7 +121,7 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 		stopProgress = reportProgress(report, counted, src.Size, set)
 	}
 
-	result, err := ConsumeReaderAt(ctx, src, newCollector, opts...)
+	stats, err := profileInput(ctx, src, cfg, set, newCollector)
 	stopProgress()
 	if err != nil {
 		return Profile{}, err
@@ -127,9 +130,9 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 	merged := set.Merge()
 	out := Profile{
 		Records:          merged.Records,
-		RowsSkipped:      result.Stats.RowsSkipped,
-		PredicateMisses:  result.Stats.PredicateMisses,
-		UnseenColumns:    result.Stats.UnseenColumns,
+		RowsSkipped:      stats.RowsSkipped,
+		PredicateMisses:  stats.PredicateMisses,
+		UnseenColumns:    stats.UnseenColumns,
 		ColumnsTruncated: merged.ColumnsTruncated,
 		Columns:          make([]ColumnStats, 0, len(merged.Columns)),
 	}
@@ -194,4 +197,54 @@ func reportProgress(report func(bytesRead, totalBytes, records int64), c *counti
 		close(done)
 		<-finished
 	}
+}
+
+// profileInput counts src into set. It reads the input column by column when its format can and
+// nothing needs records, which skips building a record per row, and as records otherwise.
+func profileInput(
+	ctx context.Context,
+	src Source,
+	cfg options.Config,
+	set *profile.Set,
+	newCollector func() (RecordConsumer, error),
+) (options.Stats, error) {
+	src, release, err := openInput(ctx, src, &cfg)
+	if err != nil {
+		return options.Stats{}, err
+	}
+	defer func() { _ = release() }()
+
+	if !cfg.NeedsRecords() {
+		if support, ok := formatSupportFor(cfg.InputFormat); ok && support.newColumnDecoder != nil {
+			handled, colErr := profileColumns(ctx, cfg, src, support, set)
+			if handled {
+				return options.Stats{}, colErr
+			}
+		}
+	}
+
+	result, err := consumeOpened(ctx, cfg, src, newCollector)
+	return result.Stats, err
+}
+
+// profileColumns counts src column by column. handled is false when the input's shape needs records,
+// in which case nothing has been counted.
+func profileColumns(
+	ctx context.Context,
+	cfg options.Config,
+	src Source,
+	support formatSupport,
+	set *profile.Set,
+) (handled bool, err error) {
+	dec, err := support.newColumnDecoder(cfg, src)
+	if errors.Is(err, formatio.ErrNotColumnar) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	defer dec.Close()
+
+	newSink := func() (formatio.ColumnSink, error) { return set.NewCollector() }
+	return true, pool.RunColumns(ctx, cfg.Run.Workers, dec, newSink)
 }

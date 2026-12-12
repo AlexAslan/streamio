@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/record"
 )
 
@@ -127,9 +128,13 @@ func (s *Set) NewCollector() (*Collector, error) {
 // column is one attribute path's running counts inside a single worker.
 type column struct {
 	counts counter
+	// render, when set, means counts holds raw column values rather than text; fixed says whether
+	// they are fixed-width.
+	render formatio.Renderer
 	name   string
 	// nonEmpty counts the records where the attribute was present and not empty.
 	nonEmpty int64
+	fixed    bool
 	// stamp is the number of the last record that touched this column, so an attribute repeated
 	// within one record is counted once.
 	stamp int64
@@ -350,26 +355,26 @@ func (s *Set) Merge() Profile {
 		out.ColumnsTruncated = out.ColumnsTruncated || c.truncated
 
 		for _, col := range c.cols {
-			floor := col.counts.floor()
+			counts, _, floor := col.textCounts()
 			m, ok := byName[col.name]
 			if !ok {
 				// The first worker's counts are adopted as they are rather than copied.
-				m = &merged{name: col.name, table: col.counts.table, seen: slices.Repeat([]int64{floor}, col.counts.size())}
+				m = &merged{name: col.name, table: *counts, seen: slices.Repeat([]int64{floor}, counts.size())}
 				byName[col.name] = m
 				order = append(order, m)
 				m.absorbMeta(col)
 				continue
 			}
 			m.absorbMeta(col)
-			for e := range col.counts.n {
-				key := col.counts.key(int32(e))
-				h := col.counts.hashes[e]
+			for e := range counts.n {
+				key := counts.key(int32(e))
+				h := counts.hashes[e]
 				if have, slot := m.find(h, key); have >= 0 {
-					m.n[have] += col.counts.n[e]
-					m.over[have] += col.counts.over[e]
+					m.n[have] += counts.n[e]
+					m.over[have] += counts.over[e]
 					m.seen[have] += floor
 				} else {
-					m.insert(slot, h, key, col.counts.n[e], col.counts.over[e])
+					m.insert(slot, h, key, counts.n[e], counts.over[e])
 					m.seen = append(m.seen, floor)
 				}
 			}
