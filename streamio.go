@@ -86,6 +86,7 @@ func formatSupportFor(f options.OutputFormat) (formatSupport, bool) {
 		return formatSupport{
 			newRecordDecoder: arrowio.NewDecoder,
 			newColumnDecoder: arrowio.NewColumnDecoder,
+			newBatchDecoder:  arrowio.NewBatchDecoder,
 			newRecordEncoder: arrowio.NewEncoder,
 		}, true
 	default:

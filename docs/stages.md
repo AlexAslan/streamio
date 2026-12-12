@@ -85,10 +85,15 @@ spooled), so a second pass is cheap.
 
 `streamio.ConsumeColumns` gives a consumer the same rows as typed column vectors (`record.Batch`)
 instead of a `record.Record` per row, which skips building records at all. It is for a consumer that
-writes its own per-row output and wants the cheapest read. It works for Parquet files with flat
-columns and no filters or transforms; anything else returns `streamio.ErrNotColumnar`, and the
+writes its own per-row output and wants the cheapest read. It works for Parquet and Arrow files with
+flat columns and no filters or transforms; anything else returns `streamio.ErrNotColumnar`, and the
 caller falls back to `ConsumeFile`. `Batch.AppendRow` rebuilds a `Record` from one row when a
 consumer wants both.
+
+A batch holds at most `WithBatchSize` rows, and a Parquet read keeps only that many rows plus one
+page per column in memory, not a whole row group. A dictionary-encoded Parquet string column arrives
+as indexes plus the dictionary (`Column.Indexes`, `DictData`, `DictOffsets`), with `DictID` naming
+the dictionary, so a consumer can build something once per entry instead of once per row.
 
 ## Allocation discipline
 

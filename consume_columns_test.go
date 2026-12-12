@@ -37,11 +37,16 @@ type columnsRow struct {
 
 func writeColumnsFile(t *testing.T, n int, groupRows int64) string {
 	t.Helper()
+	return writeColumnsFileWith(t, n, parquetgo.MaxRowsPerRowGroup(groupRows))
+}
+
+func writeColumnsFileWith(t *testing.T, n int, opts ...parquetgo.WriterOption) string {
+	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "rows.parquet")
 	f, err := os.Create(path)
 	require.NoError(t, err)
-	w := parquetgo.NewGenericWriter[columnsRow](f, parquetgo.MaxRowsPerRowGroup(groupRows))
+	w := parquetgo.NewGenericWriter[columnsRow](f, opts...)
 	for i := range n {
 		r := columnsRow{
 			Time: 1_704_067_200_000 + int64(i), Msg: fmt.Sprintf("m%d", i), Svc: fmt.Sprintf("s%d", i%3),
@@ -131,6 +136,55 @@ func TestConsumeColumns_MatchesRecords(t *testing.T) {
 				require.Len(t, got, 2500)
 				assert.Equal(t, want, got)
 			})
+		}
+	}
+}
+
+// TestConsumeColumns_SmallPages reads a file whose pages are far smaller than a batch, so batches
+// start and end part way through pages.
+func TestConsumeColumns_SmallPages(t *testing.T) {
+	path := writeColumnsFileWith(t, 3000, parquetgo.MaxRowsPerRowGroup(1100), parquetgo.PageBufferSize(256))
+	for _, batch := range []int{1, 13, 500, 5000} {
+		var mu sync.Mutex
+		var want, got []string
+		opts := []streamio.Option{streamio.WithParallelWorkers(2), streamio.WithBatchSize(batch)}
+		_, err := streamio.ConsumeFile(context.Background(), path, func() (streamio.RecordConsumer, error) {
+			return recordsCollector{&mu, &want}, nil
+		}, opts...)
+		require.NoError(t, err)
+		err = streamio.ConsumeColumns(context.Background(), path, func() (streamio.ColumnConsumer, error) {
+			return batchCollector{&mu, &got}, nil
+		}, opts...)
+		require.NoError(t, err)
+
+		slices.Sort(want)
+		slices.Sort(got)
+		require.Len(t, got, 3000, "batch %d", batch)
+		assert.Equal(t, want, got, "batch %d", batch)
+	}
+}
+
+func TestConsumeColumns_Arrow(t *testing.T) {
+	const rows = 1500
+	path := writeWideArrow(t, rows, 400)
+	for _, workers := range []int{1, 3} {
+		for _, batch := range []int{1, 7, 1000, 100_000} {
+			var mu sync.Mutex
+			var want, got []string
+			opts := []streamio.Option{streamio.WithParallelWorkers(workers), streamio.WithBatchSize(batch)}
+			_, err := streamio.ConsumeFile(context.Background(), path, func() (streamio.RecordConsumer, error) {
+				return recordsCollector{&mu, &want}, nil
+			}, opts...)
+			require.NoError(t, err)
+			err = streamio.ConsumeColumns(context.Background(), path, func() (streamio.ColumnConsumer, error) {
+				return batchCollector{&mu, &got}, nil
+			}, opts...)
+			require.NoError(t, err)
+
+			slices.Sort(want)
+			slices.Sort(got)
+			require.Len(t, got, rows, "workers %d batch %d", workers, batch)
+			assert.Equal(t, want, got, "workers %d batch %d", workers, batch)
 		}
 	}
 }

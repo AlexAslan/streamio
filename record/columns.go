@@ -20,11 +20,23 @@ type Column struct {
 	// Data and Offsets hold the rows of a KindBytes column: row i is Data[Offsets[i]:Offsets[i+1]].
 	Data    []byte
 	Offsets []uint32
+	// Indexes, DictData and DictOffsets hold a KindBytes column that is dictionary-encoded, in place
+	// of Data and Offsets: row i is dictionary entry Indexes[i], which is
+	// DictData[DictOffsets[e]:DictOffsets[e+1]]. DictID names the dictionary, so a consumer can keep
+	// something derived from its entries for as long as the ID is unchanged.
+	Indexes     []int32
+	DictData    []byte
+	DictOffsets []uint32
+	DictID      uint64
 	// Kind is the vector this column uses.
 	Kind Kind
 	// Semantic refines how the values are read, as it does for a Value.
 	Semantic Semantic
 }
+
+// Dictionary reports whether the column is dictionary-encoded, so its rows are Indexes into the
+// dictionary rather than slices of Data.
+func (c *Column) Dictionary() bool { return c.Indexes != nil }
 
 // IsNull reports whether row i has no value.
 func (c *Column) IsNull(i int) bool {
@@ -47,6 +59,10 @@ func (c *Column) Value(i int) Value {
 		}
 		return Float64(c.Floats[i])
 	case KindBytes:
+		if c.Indexes != nil {
+			e := c.Indexes[i]
+			return Bytes(c.DictData[c.DictOffsets[e]:c.DictOffsets[e+1]])
+		}
 		return Bytes(c.Data[c.Offsets[i]:c.Offsets[i+1]])
 	case KindNull, KindMap, KindList:
 	}
