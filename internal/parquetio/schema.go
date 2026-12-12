@@ -12,6 +12,7 @@ func buildColumnMeta(schema *parquetgo.Schema, leafPaths [][]string) []columnMet
 			meta[i].logicalType = leaf.Node.Type().LogicalType()
 			meta[i].kind = leaf.Node.Type().Kind()
 			meta[i].repeated = leaf.Node.Repeated()
+			meta[i].optional = leaf.Node.Optional()
 		}
 	}
 	return meta

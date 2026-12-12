@@ -8,7 +8,8 @@ in that order. Each worker builds its own stage instances from factories, so sta
 without locking. Rejected records are compacted out of the batch by swapping, which keeps every
 record's reusable buffers in place for the decoder's next fill. A transform's output lives in a
 per-worker `record.Arena` reset at the start of each batch. `ConsumeFile` reuses the same pool with
-a consumer in place of the encoder, and `ProfileFile` is built on it. See
+a consumer in place of the encoder, and `ProfileFile` is built on it. `ConsumeColumns` skips records
+entirely for a consumer that reads typed column vectors (Parquet, flat columns, no stages). See
 [stages.md](stages.md) for the contract.
 
 ## Input detection

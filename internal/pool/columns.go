@@ -57,3 +57,48 @@ func RunColumns(
 	}
 	return err
 }
+
+// RunBatches reads dec as column batches on up to workers goroutines, each feeding its own sink.
+func RunBatches(
+	ctx context.Context,
+	workers int,
+	dec formatio.BatchDecoder,
+	newSink func() (formatio.BatchSink, error),
+) error {
+	decoders := []formatio.BatchDecoder{dec}
+	if splittable, ok := dec.(formatio.SplittableBatchDecoder); ok && workers > 1 {
+		if split := splittable.Split(workers); len(split) > 0 {
+			decoders = split
+		}
+	}
+
+	sinks := make([]formatio.BatchSink, len(decoders))
+	for i := range sinks {
+		sink, err := newSink()
+		if err != nil {
+			return err
+		}
+		sinks[i] = sink
+	}
+
+	g, ctx := errgroup.WithContext(ctx)
+	for i, d := range decoders {
+		g.Go(func() error {
+			for {
+				_, err := d.NextUnit(ctx, sinks[i].ConsumeBatch)
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+			}
+		})
+	}
+	err := g.Wait()
+
+	for _, d := range decoders[1:] {
+		_ = d.Close()
+	}
+	return err
+}

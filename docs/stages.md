@@ -83,6 +83,13 @@ This is how `ProfileFile` is built, and how a stage that needs a first pass (an 
 a set of matching group keys) gets its statistics. Input is always a `ReaderAt` (compressed input is
 spooled), so a second pass is cheap.
 
+`streamio.ConsumeColumns` gives a consumer the same rows as typed column vectors (`record.Batch`)
+instead of a `record.Record` per row, which skips building records at all. It is for a consumer that
+writes its own per-row output and wants the cheapest read. It works for Parquet files with flat
+columns and no filters or transforms; anything else returns `streamio.ErrNotColumnar`, and the
+caller falls back to `ConsumeFile`. `Batch.AppendRow` rebuilds a `Record` from one row when a
+consumer wants both.
+
 ## Allocation discipline
 
 The hot path is allocation-free once a stage is warm, and a stage should keep it that way: reuse

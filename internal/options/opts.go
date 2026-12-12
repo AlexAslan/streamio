@@ -124,6 +124,13 @@ type RecordConsumer interface {
 	Consume(batch []record.Record) error
 }
 
+// ColumnConsumer receives batches of rows stored column by column, without producing any output.
+// One instance serves one decode worker.
+type ColumnConsumer interface {
+	// ConsumeBatch reads batch. Its vectors are reused for the next batch, so nothing may be retained.
+	ConsumeBatch(batch record.Batch) error
+}
+
 // MissCounter is implemented by a RowFilter that counts comparisons it could not make because a
 // value had the wrong type for its literal, so the run's Stats can report them.
 type MissCounter interface {

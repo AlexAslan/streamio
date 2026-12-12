@@ -46,6 +46,10 @@ type RecordTransform = options.RecordTransform
 // RecordConsumer receives decoded records without producing any output. See ConsumeFile.
 type RecordConsumer = options.RecordConsumer
 
+// ColumnConsumer receives rows stored column by column without producing any output. See
+// ConsumeColumns.
+type ColumnConsumer = options.ColumnConsumer
+
 // TransformRule is a single rename or drop rule built by RenamePath or DropPath.
 type TransformRule = options.PathTransformRule
 
