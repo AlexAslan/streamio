@@ -46,8 +46,9 @@ func (v *workersValue) Type() string {
 	return "count|auto"
 }
 
-// workersUsage is the help text for --workers on commands that read a file.
-const workersUsage = "number of concurrent decode workers (0 = default of 1); \"auto\" uses one per CPU"
+// convertWorkersUsage is the help text for convert's --workers.
+const convertWorkersUsage = "number of concurrent decode workers (0 = default of 1); \"auto\" uses one per CPU. " +
+	"Above 1, JSON output is not in input order"
 
-// convertWorkersUsage is workersUsage plus what a convert caller gives up by asking for more.
-const convertWorkersUsage = workersUsage + ". Above 1, JSON output is not in input order"
+// statsWorkersUsage is the help text for stats' --workers.
+const statsWorkersUsage = "number of concurrent decode workers (0 = default, one per CPU)"

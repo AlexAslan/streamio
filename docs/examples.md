@@ -421,7 +421,8 @@ top values of country:
 ```
 
 A file smaller than one chunk (32 MiB by default) is read by a single worker whatever `--workers`
-says; lower `--chunk-size` to spread a smaller file across workers.
+says; lower `--chunk-size` to spread a smaller file across workers. `stats` uses one worker per CPU by
+default, since a profile has no row order to keep; pass `--workers 1` to read serially.
 
 `--workers auto` uses one worker per CPU. It is opt-in: the default is one worker. Above one
 worker, `convert` to JSON no longer writes rows in input order, and CPU time rises along with the

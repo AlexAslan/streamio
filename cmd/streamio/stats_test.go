@@ -8,10 +8,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/AlexAslan/streamio"
+	"github.com/AlexAslan/streamio/internal/options"
 )
 
 const statsCLIFixture = "id,country,note\n1,US,a\n2,US,\n3,GR,b\n4,,c\n"
@@ -24,6 +26,28 @@ func writeStatsFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// TestBuildStatsOptions_WorkersDefaultToOnePerCPU pins that stats reads in parallel unless told
+// otherwise, and that an explicit count wins.
+func TestBuildStatsOptions_WorkersDefaultToOnePerCPU(t *testing.T) {
+	t.Parallel()
+
+	in := writeStatsFixture(t)
+	workersFor := func(requested int) int {
+		opts, err := buildStatsOptions(statsFlags{in: in, top: 10, workers: requested, output: outputTable})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return options.New(opts...).Run.Workers
+	}
+
+	if got, want := workersFor(0), runtime.GOMAXPROCS(0); got != want {
+		t.Errorf("default workers = %d, want %d", got, want)
+	}
+	if got := workersFor(3); got != 3 {
+		t.Errorf("explicit workers = %d, want 3", got)
+	}
 }
 
 func TestRunStats_Table(t *testing.T) {
