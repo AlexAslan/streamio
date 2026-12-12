@@ -48,8 +48,8 @@ strict linter set (including `gocritic`, `revive`, `err113`, `wrapcheck`-adjacen
   strong reason and buy-in — the generic path is intentionally the only path.
 - **`stats` is the exception to the one-implementation rule.** Profiling counts values and never
   renders documents, so it reads column by column (`formatio.ColumnDecoder`, `Collector.ConsumeColumn`)
-  when the format has a native column decoder (Parquet today) and no filter or transform needs
-  records; otherwise it uses the record path. `TestProfileFile_ParquetColumnarMatchesRecords` pins
+  when the format has a native column decoder (Parquet and Arrow) and no filter or transform needs
+  records; otherwise it uses the record path. `TestProfileFile_ParquetColumnarMatchesRecords` and its Arrow twin pin
   the two to the same result — keep it passing when touching either.
 - **`formatio.SplittableRecordDecoder`** lets a decoder hand out per-worker scratch and share a
   work queue; implement it for any new decoder that can be parallelized, but respect that the

@@ -81,6 +81,7 @@ func formatSupportFor(f options.OutputFormat) (formatSupport, bool) {
 		// path. Its encoder renders one document per batch, like parquetio's and csvio's.
 		return formatSupport{
 			newRecordDecoder: arrowio.NewDecoder,
+			newColumnDecoder: arrowio.NewColumnDecoder,
 			newRecordEncoder: arrowio.NewEncoder,
 		}, true
 	default:

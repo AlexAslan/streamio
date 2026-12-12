@@ -189,9 +189,9 @@ adopts the first worker's table instead of copying it and selects the top values
 
 ## Column-wise profiling
 
-`stats` on Parquet skips the record path. A `formatio.ColumnDecoder` hands each page's values to
+`stats` on Parquet and Arrow skips the record path. A `formatio.ColumnDecoder` hands each page's values to
 `profile.Collector.ConsumeColumn` as typed vectors: fixed-width values as raw 64-bit patterns, byte
 strings as offsets into one buffer, and dictionary-encoded pages as distinct keys with counts. Values
 are counted by their raw form and rendered to text only when profiles are merged, using the same
-classification as the record decoder, so both paths give the same result. Inputs with map or nested
+classification as the record decoder, so both paths give the same result. Inputs with map, list or nested
 columns, `--where`, or transforms use the record path.
