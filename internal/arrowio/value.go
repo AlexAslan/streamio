@@ -37,7 +37,7 @@ func classify(dt arrow.DataType) (record.Kind, record.Semantic, error) {
 		return record.KindInt64, timestampSemantic(t.Unit), nil
 	case *arrow.ListType:
 		return record.KindList, record.SemanticNone, nil
-	case *arrow.StructType:
+	case *arrow.StructType, *arrow.MapType:
 		return record.KindMap, record.SemanticNone, nil
 	default:
 		return 0, 0, fmt.Errorf("%w: %s", errUnsupportedArrowType, dt)
