@@ -44,7 +44,7 @@ func NewDecoder(cfg options.Config, src options.Source) (formatio.RecordDecoder,
 		return nil, err
 	}
 
-	columns, err := classifySchema(s.schema)
+	columns, err := classifySchema(s.schema, cfg.Run.Columns)
 	if err != nil {
 		return nil, err
 	}
@@ -52,16 +52,19 @@ func NewDecoder(cfg options.Config, src options.Source) (formatio.RecordDecoder,
 	return &recordDecoder{s: s, columns: columns}, nil
 }
 
-// classifySchema builds one columnMeta per top-level field, in schema order.
-func classifySchema(schema *arrow.Schema) ([]columnMeta, error) {
+// classifySchema builds one columnMeta per selected top-level field, in schema order.
+func classifySchema(schema *arrow.Schema, selected []string) ([]columnMeta, error) {
 	fields := schema.Fields()
-	columns := make([]columnMeta, len(fields))
+	columns := make([]columnMeta, 0, len(fields))
 	for i, f := range fields {
+		if !options.ColumnSelected(selected, f.Name) {
+			continue
+		}
 		kind, semantic, err := classify(f.Type)
 		if err != nil {
 			return nil, fmt.Errorf("column %q: %w", f.Name, err)
 		}
-		columns[i] = columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic}
+		columns = append(columns, columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic, index: i})
 	}
 	return columns, nil
 }
@@ -166,8 +169,8 @@ func (d *recordDecoder) openNextBatch() (bool, error) {
 func (d *recordDecoder) buildRecord(rec record.Record) (record.Record, error) {
 	rec = rec.Reset()
 
-	for c, col := range d.columns {
-		arr := d.batch.Column(c)
+	for _, col := range d.columns {
+		arr := d.batch.Column(col.index)
 		v, err := readColumnValue(arr, d.row, col.kind, col.semantic)
 		if err != nil {
 			return rec, fmt.Errorf("field %q: %w", col.name, err)
