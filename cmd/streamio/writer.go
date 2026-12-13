@@ -87,7 +87,7 @@ func newFileWriter(path, compressionFlag string) (*fileWriter, error) {
 		io.Writer
 		io.Closer
 	}
-	switch comp {
+	switch comp { //nolint:exhaustive // Auto, none and bzip2 have no writer and fall to the error below.
 	case streamio.CompressionGzip:
 		codec = gzip.NewWriter(fileBuf)
 	case streamio.CompressionZstd:

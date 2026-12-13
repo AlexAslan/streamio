@@ -168,7 +168,7 @@ func BenchmarkProcessFile_ParquetFormats(b *testing.B) {
 	}
 
 	formats := []streamio.Format{streamio.FormatParquet, streamio.FormatJSON}
-	formatLabel := map[streamio.Format]string{
+	formatLabel := map[streamio.Format]string{ //nolint:exhaustive // Only the formats this benchmark runs.
 		streamio.FormatParquet: "parquet-raw",
 		streamio.FormatJSON:    "json-decode",
 	}
@@ -195,7 +195,7 @@ func BenchmarkProcessFile_ParquetFormats_RowGroupSize(b *testing.B) {
 
 	rowsPerGroup := []int{500, 2_000, 10_000, rows}
 	formats := []streamio.Format{streamio.FormatParquet, streamio.FormatJSON}
-	formatLabel := map[streamio.Format]string{
+	formatLabel := map[streamio.Format]string{ //nolint:exhaustive // Only the formats this benchmark runs.
 		streamio.FormatParquet: "parquet-raw",
 		streamio.FormatJSON:    "json-decode",
 	}
@@ -233,7 +233,7 @@ func BenchmarkProcessFile_ParquetFormats_Workers(b *testing.B) {
 	}
 
 	formats := []streamio.Format{streamio.FormatParquet, streamio.FormatJSON}
-	formatLabel := map[streamio.Format]string{
+	formatLabel := map[streamio.Format]string{ //nolint:exhaustive // Only the formats this benchmark runs.
 		streamio.FormatParquet: "parquet-raw",
 		streamio.FormatJSON:    "json-decode",
 	}
