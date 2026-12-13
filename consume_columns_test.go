@@ -298,7 +298,8 @@ func TestConsumeColumns_MapNullValues(t *testing.T) {
 	require.NoError(t, err)
 	w := parquetgo.NewGenericWriter[map[string]any](f, schema)
 	rows := []map[string]any{
-		{"id": int64(1), "m": map[string]any{"a": "x", "b": nil, "c": "z"}},
+		// One entry with a value: a Go map is written in a random order, which would reorder two.
+		{"id": int64(1), "m": map[string]any{"a": "x", "b": nil}},
 		{"id": int64(2), "m": map[string]any{}},
 		{"id": int64(3), "m": map[string]any{"d": nil}},
 		{"id": int64(4), "m": map[string]any{"e": "y"}},
@@ -318,7 +319,7 @@ func TestConsumeColumns_MapNullValues(t *testing.T) {
 	slices.Sort(got)
 	require.Len(t, got, 4)
 	assert.Equal(t, []string{
-		"id=2:0:1;m={a=x,c=z,};",
+		"id=2:0:1;m={a=x,};",
 		"id=2:0:2;",
 		"id=2:0:3;",
 		"id=2:0:4;m={e=y,};",
