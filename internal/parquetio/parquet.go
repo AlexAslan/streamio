@@ -17,6 +17,8 @@ type columnMeta struct {
 	kind        parquetgo.Kind
 	repeated    bool
 	optional    bool
+	// maxRep and maxDef are the leaf's deepest repetition and definition levels.
+	maxRep, maxDef int
 }
 
 // sharedState is read-only once built and shared by every decode worker.
