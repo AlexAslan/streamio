@@ -105,7 +105,7 @@ func ProfileReaderAt(ctx context.Context, src Source, opts ...Option) (Profile, 
 	// Naming columns lets a Parquet input skip reading the others. A filter or transform may need a
 	// column that was not named, so any of them keeps every column.
 	if len(cfg.Profile.Columns) > 0 && !cfg.NeedsRecords() {
-		cfg.Parquet.Columns = cfg.Profile.Columns
+		cfg.Run.Columns = cfg.Profile.Columns
 	}
 
 	set := profile.NewSet(profile.Config{

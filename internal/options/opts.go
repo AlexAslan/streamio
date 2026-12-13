@@ -4,6 +4,7 @@ package options
 
 import (
 	"io"
+	"strings"
 
 	"github.com/AlexAslan/streamio/record"
 )
@@ -26,11 +27,11 @@ type Config struct {
 	OutputFormat        OutputFormat
 	InputCompression    Compression
 	InputFormat         OutputFormat
-	RowFilters          []RowFilterFactory
 	RecordTransforms    []RecordTransformFactory
-	Parquet             ParquetConfig
+	RowFilters          []RowFilterFactory
 	Profile             ProfileConfig
 	Run                 RunConfig
+	Parquet             ParquetConfig
 	MaxDecompressedSize int64
 	NDJSON              NDJSONConfig
 	MaxRowErrors        int
@@ -40,6 +41,9 @@ type Config struct {
 // RunConfig holds settings for the decode/dispatch pool that apply no matter which format is
 // being read or written.
 type RunConfig struct {
+	// Columns, when non-empty, restricts decoding to the top-level columns these names select, in the
+	// formats that can leave the others unread.
+	Columns []string
 	// ReadBufferSize is the read buffer size, in bytes, used while scanning the input file.
 	ReadBufferSize int
 	// BatchSize is how many decoded documents a decode worker batches into one send to a dispatch
@@ -74,9 +78,6 @@ type NDJSONConfig struct {
 
 // ParquetConfig holds settings specific to reading or writing Parquet.
 type ParquetConfig struct {
-	// Columns, when non-empty, restricts record decoding to the top-level columns these attribute
-	// paths fall under, so the other columns are never read.
-	Columns []string
 	// MaxOpenReaders caps simultaneously-open row-group readers.
 	MaxOpenReaders int
 }
@@ -198,10 +199,25 @@ func WithMaxOpenReaders(n int) Option {
 	return func(o *Config) { o.Parquet.MaxOpenReaders = n }
 }
 
-// WithParquetColumns restricts Parquet record decoding to the columns names select, leaving the
-// rest unread. It is internal: only a caller that applies the same filter downstream may use it.
-func WithParquetColumns(names ...string) Option {
-	return func(o *Config) { o.Parquet.Columns = names }
+// WithColumns restricts decoding to the top-level columns names select, for the formats that can skip
+// the rest (Parquet and Arrow). Other formats read every column.
+func WithColumns(names ...string) Option {
+	return func(o *Config) { o.Run.Columns = names }
+}
+
+// ColumnSelected reports whether names select the top-level column field: a name selects a column
+// when it equals it, falls under it ("attributes.region" for a map column), or is a prefix of it.
+// With no names every column is selected.
+func ColumnSelected(names []string, field string) bool {
+	if len(names) == 0 {
+		return true
+	}
+	for _, n := range names {
+		if n == field || strings.HasPrefix(n, field+".") || strings.HasPrefix(field, n+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // WithCSVDelimiter sets the field delimiter CSV or TSV reads and writes. Pass ',' for CSV or '\t'

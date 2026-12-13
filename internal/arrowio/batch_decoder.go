@@ -56,13 +56,16 @@ func NewBatchDecoder(cfg options.Config, src options.Source) (formatio.BatchDeco
 		return nil, err
 	}
 
-	columns := make([]columnMeta, len(s.schema.Fields()))
+	columns := make([]columnMeta, 0, len(s.schema.Fields()))
 	for i, f := range s.schema.Fields() {
+		if !options.ColumnSelected(cfg.Run.Columns, f.Name) {
+			continue
+		}
 		kind, semantic, classifyErr := classify(f.Type)
 		if classifyErr != nil || kind == record.KindList || (kind == record.KindMap && !isStringMap(f.Type)) {
 			return nil, formatio.ErrNotColumnar
 		}
-		columns[i] = columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic, index: i}
+		columns = append(columns, columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic, index: i})
 	}
 	return newBatchDecoderFor(s, columns), nil
 }

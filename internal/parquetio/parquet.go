@@ -47,7 +47,7 @@ func openShared(cfg options.Config, src options.Source) (*sharedState, error) {
 
 	schema := pf.Schema()
 	fileLeaves := schema.Columns()
-	readSchema := projectSchema(schema, cfg.Parquet.Columns)
+	readSchema := projectSchema(schema, cfg.Run.Columns)
 	if readSchema != nil {
 		schema = readSchema
 	}

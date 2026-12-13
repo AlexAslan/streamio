@@ -1,9 +1,9 @@
 package parquetio
 
 import (
-	"strings"
-
 	parquetgo "github.com/parquet-go/parquet-go"
+
+	"github.com/AlexAslan/streamio/internal/options"
 )
 
 // projectedRoot is a schema root that keeps only some of the original's fields, in their original
@@ -32,7 +32,7 @@ func projectSchema(schema *parquetgo.Schema, names []string) *parquetgo.Schema {
 	all := schema.Fields()
 	kept := make([]parquetgo.Field, 0, len(names))
 	for _, f := range all {
-		if selects(names, f.Name()) {
+		if options.ColumnSelected(names, f.Name()) {
 			kept = append(kept, f)
 		}
 	}
@@ -41,14 +41,4 @@ func projectSchema(schema *parquetgo.Schema, names []string) *parquetgo.Schema {
 	}
 
 	return parquetgo.NewSchema(schema.Name(), projectedRoot{Node: schema, fields: kept})
-}
-
-// selects reports whether any of names selects the top-level field.
-func selects(names []string, field string) bool {
-	for _, n := range names {
-		if n == field || strings.HasPrefix(n, field+".") || strings.HasPrefix(field, n+".") {
-			return true
-		}
-	}
-	return false
 }

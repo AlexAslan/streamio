@@ -193,6 +193,15 @@ func WithProfileColumns(names ...string) Option {
 	return options.WithProfileColumns(names...)
 }
 
+// WithColumns restricts ConsumeFile, ConsumeColumns and ProcessFile to the named top-level columns for
+// the formats that can skip the rest: Parquet and Arrow never read or decode the others, and a
+// column of a type the column path cannot read no longer stops it when it is left out. Other
+// formats ignore the option and deliver every column. A name also selects the entries of a map
+// column ("attributes.region" selects "attributes").
+func WithColumns(names ...string) Option {
+	return options.WithColumns(names...)
+}
+
 // WithRowFilter adds a row filter that drops every record it rejects before any transform or
 // encoding. newFilter is called once per decode worker, so a filter may keep per-worker scratch
 // without locking; filters run in the order added.

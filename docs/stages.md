@@ -92,6 +92,10 @@ hold every row's entries side by side), with no filters or transforms; anything 
 is skipped, and a null or empty map has no field in a rebuilt record. `Batch.AppendRow` rebuilds a `Record` from one row when a
 consumer wants both.
 
+`streamio.WithColumns` names the top-level columns a consumer wants. Parquet and Arrow never read or
+decode the others, and a column the column path cannot read (a map of integers, say) no longer sends the
+file to `ConsumeFile` once it is left out. Other formats ignore the option and deliver every column.
+
 A batch holds at most `WithBatchSize` rows, and a Parquet read keeps only that many rows plus one
 page per column in memory, not a whole row group. A dictionary-encoded Parquet string column arrives
 as indexes plus the dictionary (`Column.Indexes`, `DictData`, `DictOffsets`), with `DictID` naming
