@@ -10,10 +10,20 @@ func buildColumnMeta(schema *parquetgo.Schema, leafPaths [][]string) []columnMet
 	for i, path := range leafPaths {
 		if leaf, ok := schema.Lookup(path...); ok {
 			meta[i].logicalType = leaf.Node.Type().LogicalType()
+			meta[i].kind = leaf.Node.Type().Kind()
+			meta[i].repeated = leaf.Node.Repeated()
+			meta[i].optional = leaf.Node.Optional()
+			meta[i].maxRep, meta[i].maxDef = leaf.MaxRepetitionLevel, leaf.MaxDefinitionLevel
 		}
 	}
 	return meta
 }
+
+// The names of a map column's two leaves.
+const (
+	mapKeyLeaf   = "key"
+	mapValueLeaf = "value"
+)
 
 // isMapLeaf reports whether path is a leaf of a Map(String,String) column, which parquet encodes
 // as the three-segment path [field, "key_value", "key"|"value"].

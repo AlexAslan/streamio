@@ -58,6 +58,17 @@ func ConsumeReaderAt(
 	}
 	defer func() { _ = release() }()
 
+	return consumeOpened(ctx, cfg, src, newConsumer)
+}
+
+// consumeOpened feeds the records of src, whose compression and format are already resolved in cfg,
+// to consumers.
+func consumeOpened(
+	ctx context.Context,
+	cfg options.Config,
+	src Source,
+	newConsumer func() (RecordConsumer, error),
+) (Result, error) {
 	support, ok := formatSupportFor(cfg.InputFormat)
 	if !ok || support.newRecordDecoder == nil {
 		return Result{}, errNoRecordDecoder(cfg.InputFormat)
@@ -88,4 +99,72 @@ type consumerEncoder struct {
 
 func (e consumerEncoder) EncodeBatch(batch []record.Record) ([][]byte, error) {
 	return nil, e.c.Consume(batch)
+}
+
+// ErrNotColumnar is returned by ConsumeColumns when the input cannot be read column by column, so
+// the caller should read it as records with ConsumeFile instead.
+var ErrNotColumnar = formatio.ErrNotColumnar
+
+// ConsumeColumns reads the file at path and hands its rows to consumers as batches of typed column
+// vectors, without building a record per row.
+//
+// newConsumer is called once per decode worker. Only inputs that can be read column by column work,
+// and only without filters or transforms, which act on records: anything else returns
+// ErrNotColumnar before a row is read, so the caller can fall back to ConsumeFile. See the record
+// package for what a batch's lifetime allows.
+func ConsumeColumns(
+	ctx context.Context,
+	path string,
+	newConsumer func() (ColumnConsumer, error),
+	opts ...Option,
+) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	stat, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return ConsumeColumnsReaderAt(ctx, Source{Reader: f, Size: stat.Size(), Name: path}, newConsumer, opts...)
+}
+
+// ConsumeColumnsReaderAt does what ConsumeColumns does for any sized, randomly-addressable source.
+func ConsumeColumnsReaderAt(
+	ctx context.Context,
+	src Source,
+	newConsumer func() (ColumnConsumer, error),
+	opts ...Option,
+) error {
+	cfg := options.New(opts...)
+	if cfg.OptionErr != nil {
+		return cfg.OptionErr
+	}
+
+	src, release, err := openInput(ctx, src, &cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = release() }()
+
+	support, ok := formatSupportFor(cfg.InputFormat)
+	if cfg.NeedsRecords() || !ok || support.newBatchDecoder == nil {
+		return ErrNotColumnar
+	}
+	dec, err := support.newBatchDecoder(cfg, src)
+	if err != nil {
+		return err
+	}
+	defer dec.Close()
+
+	newSink := func() (formatio.BatchSink, error) {
+		c, cerr := newConsumer()
+		if cerr != nil {
+			return nil, cerr
+		}
+		return c, nil
+	}
+	return pool.RunBatches(ctx, cfg.Run.Workers, dec, newSink)
 }

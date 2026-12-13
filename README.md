@@ -91,6 +91,7 @@ See [Configuration](docs/configuration.md) for the full `streamio.Option` refere
 
 ## Docs
 
+- [How it works](docs/how-it-works.md) — the whole project with diagrams: paths, worker pool, column-wise `stats`, the counter.
 - [Architecture](docs/architecture.md) — entry point, routing, and the decode/dispatch pool.
 - [Formats](docs/formats.md) — NDJSON, Parquet, and Arrow IPC read/write routes.
 - [`record`/`formatio`](docs/record.md) — the generic cross-format seam every format package implements.

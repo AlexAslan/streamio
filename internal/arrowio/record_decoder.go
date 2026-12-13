@@ -20,6 +20,8 @@ type columnMeta struct {
 	name     string
 	kind     record.Kind
 	semantic record.Semantic
+	// index is the column's position in the batch, which differs from its place in a projection.
+	index int
 }
 
 // recordDecoder decodes a disjoint share of s's record batches into canonical records. It
@@ -42,7 +44,7 @@ func NewDecoder(cfg options.Config, src options.Source) (formatio.RecordDecoder,
 		return nil, err
 	}
 
-	columns, err := classifySchema(s.schema)
+	columns, err := classifySchema(s.schema, cfg.Run.Columns)
 	if err != nil {
 		return nil, err
 	}
@@ -50,16 +52,19 @@ func NewDecoder(cfg options.Config, src options.Source) (formatio.RecordDecoder,
 	return &recordDecoder{s: s, columns: columns}, nil
 }
 
-// classifySchema builds one columnMeta per top-level field, in schema order.
-func classifySchema(schema *arrow.Schema) ([]columnMeta, error) {
+// classifySchema builds one columnMeta per selected top-level field, in schema order.
+func classifySchema(schema *arrow.Schema, selected []string) ([]columnMeta, error) {
 	fields := schema.Fields()
-	columns := make([]columnMeta, len(fields))
+	columns := make([]columnMeta, 0, len(fields))
 	for i, f := range fields {
+		if !options.ColumnSelected(selected, f.Name) {
+			continue
+		}
 		kind, semantic, err := classify(f.Type)
 		if err != nil {
 			return nil, fmt.Errorf("column %q: %w", f.Name, err)
 		}
-		columns[i] = columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic}
+		columns = append(columns, columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic, index: i})
 	}
 	return columns, nil
 }
@@ -164,8 +169,8 @@ func (d *recordDecoder) openNextBatch() (bool, error) {
 func (d *recordDecoder) buildRecord(rec record.Record) (record.Record, error) {
 	rec = rec.Reset()
 
-	for c, col := range d.columns {
-		arr := d.batch.Column(c)
+	for _, col := range d.columns {
+		arr := d.batch.Column(col.index)
 		v, err := readColumnValue(arr, d.row, col.kind, col.semantic)
 		if err != nil {
 			return rec, fmt.Errorf("field %q: %w", col.name, err)
@@ -187,11 +192,14 @@ func readColumnValue(arr arrow.Array, i int, kind record.Kind, semantic record.S
 
 	switch kind {
 	case record.KindMap:
-		st, ok := arr.(*array.Struct)
-		if !ok {
-			return record.Value{}, fmt.Errorf("%w: %T is not a struct array", errUnsupportedArrowType, arr)
+		switch a := arr.(type) {
+		case *array.Struct:
+			return readStruct(a, i)
+		case *array.Map:
+			return readMap(a, i)
+		default:
+			return record.Value{}, fmt.Errorf("%w: %T is not a struct or map array", errUnsupportedArrowType, arr)
 		}
-		return readStruct(st, i)
 	case record.KindList:
 		l, ok := arr.(*array.List)
 		if !ok {
@@ -229,6 +237,46 @@ func readStruct(a *array.Struct, i int) (record.Value, error) {
 		entries = entries.Append(field.Name, v)
 	}
 
+	return record.Map(entries), nil
+}
+
+// readMap reads row i of a Map array as a record.KindMap: one field per entry, named by its key. A
+// key must be a string or binary, an entry whose value is null is left out, and a map with no
+// entries is null, as an empty Parquet map is.
+func readMap(a *array.Map, i int) (record.Value, error) {
+	mt, ok := a.DataType().(*arrow.MapType)
+	if !ok {
+		return record.Value{}, fmt.Errorf("%w: map array has non-map type %s", errUnsupportedArrowType, a.DataType())
+	}
+	keyKind, _, err := classify(mt.KeyType())
+	if err != nil || keyKind != record.KindBytes {
+		return record.Value{}, fmt.Errorf("%w: map key type %s is not a string", errUnsupportedArrowType, mt.KeyType())
+	}
+	itemKind, itemSemantic, err := classify(mt.ItemType())
+	if err != nil {
+		return record.Value{}, err
+	}
+
+	start, end := a.ValueOffsets(i)
+	keys, items := a.Keys(), a.Items()
+
+	entries := make(record.Record, 0, end-start)
+	for j := int(start); j < int(end); j++ {
+		if keys.IsNull(j) {
+			continue
+		}
+		v, itemErr := readColumnValue(items, j, itemKind, itemSemantic)
+		if itemErr != nil {
+			return record.Value{}, itemErr
+		}
+		if v.IsNull() {
+			continue
+		}
+		entries = entries.Append(keys.ValueStr(j), v)
+	}
+	if len(entries) == 0 {
+		return record.Null(), nil
+	}
 	return record.Map(entries), nil
 }
 

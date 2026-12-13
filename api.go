@@ -46,6 +46,10 @@ type RecordTransform = options.RecordTransform
 // RecordConsumer receives decoded records without producing any output. See ConsumeFile.
 type RecordConsumer = options.RecordConsumer
 
+// ColumnConsumer receives rows stored column by column without producing any output. See
+// ConsumeColumns.
+type ColumnConsumer = options.ColumnConsumer
+
 // TransformRule is a single rename or drop rule built by RenamePath or DropPath.
 type TransformRule = options.PathTransformRule
 
@@ -168,8 +172,17 @@ func WithProfileTopN(n int) Option {
 	return options.WithProfileTopN(n)
 }
 
-// WithProfileMaxDistinct caps how many distinct values each decode worker counts exactly per
-// attribute, bounding memory on high-cardinality columns. n<=0 falls back to the default of 100,000.
+// WithProfileProgress calls fn about twice a second while ProfileFile or ProfileReaderAt runs, with
+// how many bytes of the input have been read, the input's total size, and how many records have been
+// counted. Bytes are measured at the input as given, so a compressed file reports its compressed
+// progress. fn runs on its own goroutine and is called one last time when the profile finishes.
+func WithProfileProgress(fn func(bytesRead, totalBytes, records int64)) Option {
+	return options.WithProfileProgress(fn)
+}
+
+// WithProfileMaxDistinct caps how many distinct values are counted exactly per attribute, shared
+// across the decode workers (each counts at least 10,000), bounding memory on high-cardinality
+// columns. n<=0 falls back to the default of 100,000.
 func WithProfileMaxDistinct(n int) Option {
 	return options.WithProfileMaxDistinct(n)
 }
@@ -178,6 +191,15 @@ func WithProfileMaxDistinct(n int) Option {
 // them, addressing nested map entries with dots like WithTransforms.
 func WithProfileColumns(names ...string) Option {
 	return options.WithProfileColumns(names...)
+}
+
+// WithColumns restricts ConsumeFile, ConsumeColumns and ProcessFile to the named top-level columns for
+// the formats that can skip the rest: Parquet and Arrow never read or decode the others, and a
+// column of a type the column path cannot read no longer stops it when it is left out. Other
+// formats ignore the option and deliver every column. A name also selects the entries of a map
+// column ("attributes.region" selects "attributes").
+func WithColumns(names ...string) Option {
+	return options.WithColumns(names...)
 }
 
 // WithRowFilter adds a row filter that drops every record it rejects before any transform or

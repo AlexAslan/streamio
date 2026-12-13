@@ -3,11 +3,17 @@
 package profile
 
 import (
+	"bytes"
 	"slices"
 	"sync"
+	"sync/atomic"
 
+	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/record"
 )
+
+// minWorkerDistinct is the least a worker tracks exactly when MaxDistinct is shared across workers.
+const minWorkerDistinct = 10_000
 
 // Defaults for the knobs Config leaves at zero.
 const (
@@ -31,8 +37,9 @@ type Config struct {
 	Columns []string
 	// TopN is how many most-frequent values to keep per attribute.
 	TopN int
-	// MaxDistinct is how many distinct values each decode worker tracks per attribute exactly,
-	// before it falls back to approximate heavy-hitter counting.
+	// MaxDistinct is how many distinct values are tracked per attribute exactly before falling back
+	// to approximate heavy-hitter counting. The budget is shared across the decode workers, each of
+	// which tracks at least 10,000 (or MaxDistinct, if smaller).
 	MaxDistinct int
 }
 
@@ -77,7 +84,12 @@ type Set struct {
 	collectors []*Collector
 	cfg        Config
 	mu         sync.Mutex
+	// records is how many records every collector has counted so far, kept for progress reports.
+	records atomic.Int64
 }
+
+// Records is how many records the collectors have counted so far. It is safe to call while they run.
+func (s *Set) Records() int64 { return s.records.Load() }
 
 // NewSet returns an empty Set using cfg, with zero fields defaulted.
 func NewSet(cfg Config) *Set {
@@ -90,9 +102,22 @@ func NewSet(cfg Config) *Set {
 	return &Set{cfg: cfg}
 }
 
+// workerLimit is how many distinct values one worker tracks per attribute exactly. MaxDistinct is
+// shared across the workers so memory does not grow with their number, but no worker gets less
+// than minWorkerDistinct (or MaxDistinct, if that is smaller).
+//
+// It is read when a column is first seen, by which point every worker's collector is registered.
+func (s *Set) workerLimit() int {
+	s.mu.Lock()
+	workers := max(len(s.collectors), 1)
+	s.mu.Unlock()
+
+	return max(s.cfg.MaxDistinct/workers, min(minWorkerDistinct, s.cfg.MaxDistinct))
+}
+
 // NewCollector builds a worker-local Collector and registers it for the final merge.
 func (s *Set) NewCollector() (*Collector, error) {
-	c := newCollector(s.cfg)
+	c := newCollector(s.cfg, s)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -100,99 +125,19 @@ func (s *Set) NewCollector() (*Collector, error) {
 	return c, nil
 }
 
-// entry is one distinct value's running count.
-type entry struct {
-	key string
-	n   int64
-	// over is how much n may exceed the true count, from the entry having taken over an evicted
-	// value's count.
-	over int64
-	// seen is scratch Merge uses to total the eviction floors of the workers that tracked this
-	// value.
-	seen int64
-	// pos is the entry's index in column.heap while the column is approximate.
-	pos int
-}
-
 // column is one attribute path's running counts inside a single worker.
-//
-// It counts every distinct value exactly until it holds the configured maximum; after that it
-// switches to Space-Saving: the least-counted value is evicted for each newcomer, which inherits
-// that count, so frequent values always survive and no count is ever under-reported.
 type column struct {
-	counts map[string]*entry
+	// render, when set, means counts holds raw column values rather than text; fixed says whether
+	// they are fixed-width.
+	render formatio.Renderer
 	name   string
-	// heap is a min-heap of every entry by n, built when the column turns approximate.
-	heap     []*entry
+	counts counter
+	// nonEmpty counts the records where the attribute was present and not empty.
 	nonEmpty int64
+	fixed    bool
 	// stamp is the number of the last record that touched this column, so an attribute repeated
 	// within one record is counted once.
 	stamp int64
-}
-
-// floor is the most a value this column no longer tracks could have been seen: the count of the
-// least-counted tracked value, or zero while the column is still exact.
-func (col *column) floor() int64 {
-	if col.heap == nil {
-		return 0
-	}
-	return col.heap[0].n
-}
-
-// add counts one sighting of key, tracking at most limit distinct values exactly.
-func (col *column) add(key []byte, limit int) {
-	// m[string(b)] lookups don't allocate; only a first-seen value copies its key.
-	if e, ok := col.counts[string(key)]; ok {
-		e.n++
-		if col.heap != nil {
-			siftDown(col.heap, e.pos)
-		}
-		return
-	}
-
-	if col.heap == nil {
-		if len(col.counts) < limit {
-			k := string(key)
-			col.counts[k] = &entry{key: k, n: 1}
-			return
-		}
-		col.heap = make([]*entry, 0, len(col.counts))
-		for _, e := range col.counts {
-			e.pos = len(col.heap)
-			col.heap = append(col.heap, e)
-		}
-		for i := len(col.heap)/heapArity - 1; i >= 0; i-- {
-			siftDown(col.heap, i)
-		}
-	}
-
-	victim := col.heap[0]
-	delete(col.counts, victim.key)
-	victim.over = victim.n
-	victim.n++
-	victim.key = string(key)
-	col.counts[victim.key] = victim
-	siftDown(col.heap, 0)
-}
-
-// siftDown restores the min-heap property below index i, keeping every entry's pos current.
-func siftDown(h []*entry, i int) {
-	for {
-		smallest := i
-		if l := heapArity*i + 1; l < len(h) && h[l].n < h[smallest].n {
-			smallest = l
-		}
-		if r := heapArity*i + heapArity; r < len(h) && h[r].n < h[smallest].n {
-			smallest = r
-		}
-		if smallest == i {
-			h[i].pos = i
-			return
-		}
-		h[i], h[smallest] = h[smallest], h[i]
-		h[i].pos = i
-		i = smallest
-	}
 }
 
 // cachedColumn remembers which column a top-level field position resolved to.
@@ -208,19 +153,19 @@ type Collector struct {
 	// index maps an attribute path to its position in cols, or to -1 for a path that is excluded.
 	index map[string]int
 	only  map[string]struct{}
+	set   *Set
 	cols  []*column
 	// cache is indexed by a field's position in the record, so flat records skip hashing the path.
 	cache     []cachedColumn
 	path      []byte
 	scratch   []byte
-	maxDist   int
 	records   int64
 	negatives int
 	truncated bool
 }
 
-func newCollector(cfg Config) *Collector {
-	c := &Collector{index: make(map[string]int), maxDist: cfg.MaxDistinct}
+func newCollector(cfg Config, set *Set) *Collector {
+	c := &Collector{index: make(map[string]int), set: set}
 	if len(cfg.Columns) > 0 {
 		c.only = make(map[string]struct{}, len(cfg.Columns))
 		for _, name := range cfg.Columns {
@@ -236,6 +181,7 @@ func (c *Collector) Consume(batch []record.Record) error {
 		c.records++
 		c.walk(rec, 0, false)
 	}
+	c.set.records.Add(int64(len(batch)))
 	return nil
 }
 
@@ -310,7 +256,7 @@ func (c *Collector) lookup() *column {
 		return nil
 	}
 
-	col := &column{name: name, counts: make(map[string]*entry)}
+	col := &column{name: name, counts: newCounter(c.set.workerLimit())}
 	c.index[name] = len(c.cols)
 	c.cols = append(c.cols, col)
 	return col
@@ -353,7 +299,7 @@ func (c *Collector) record(col *column, v *record.Value) {
 		return
 	}
 	col.nonEmpty++
-	col.add(key, c.maxDist)
+	col.counts.add(key)
 }
 
 // render returns v's value as text for counting, in c.scratch or aliasing v. ok is false for an
@@ -383,8 +329,10 @@ func (c *Collector) render(v *record.Value) ([]byte, bool) {
 
 // merged is one attribute's counts combined across every worker.
 type merged struct {
-	entries map[string]*entry
-	name    string
+	name string
+	// seen totals, per entry, the eviction floors of the workers that tracked it.
+	seen []int64
+	table
 	// floorTotal sums the eviction floors of the workers that went approximate.
 	floorTotal int64
 	nonEmpty   int64
@@ -407,29 +355,28 @@ func (s *Set) Merge() Profile {
 		out.ColumnsTruncated = out.ColumnsTruncated || c.truncated
 
 		for _, col := range c.cols {
+			counts, _, floor := col.textCounts()
 			m, ok := byName[col.name]
 			if !ok {
 				// The first worker's counts are adopted as they are rather than copied.
-				m = &merged{name: col.name, entries: col.counts}
+				m = &merged{name: col.name, table: *counts, seen: slices.Repeat([]int64{floor}, counts.size())}
 				byName[col.name] = m
 				order = append(order, m)
 				m.absorbMeta(col)
-				for _, e := range m.entries {
-					e.seen = col.floor()
-				}
 				continue
 			}
 			m.absorbMeta(col)
-			floor := col.floor()
-			for k, e := range col.counts {
-				if have, found := m.entries[k]; found {
-					have.n += e.n
-					have.over += e.over
-					have.seen += floor
-					continue
+			for e := range counts.n {
+				key := counts.key(int32(e))
+				h := counts.hashes[e]
+				if have, slot := m.find(h, key); have >= 0 {
+					m.n[have] += counts.n[e]
+					m.over[have] += counts.over[e]
+					m.seen[have] += floor
+				} else {
+					m.insert(slot, h, key, counts.n[e], counts.over[e])
+					m.seen = append(m.seen, floor)
 				}
-				e.seen = floor
-				m.entries[k] = e
 			}
 		}
 	}
@@ -451,9 +398,9 @@ func (s *Set) Merge() Profile {
 // absorbMeta adds one worker column's totals to m.
 func (m *merged) absorbMeta(col *column) {
 	m.nonEmpty += col.nonEmpty
-	if col.heap != nil {
+	if col.counts.approximate() {
 		m.approx = true
-		m.floorTotal += col.floor()
+		m.floorTotal += col.counts.floor()
 	}
 }
 
@@ -463,16 +410,16 @@ func (m *merged) column(topN int, total int64) Column {
 		Name:          m.name,
 		NonEmpty:      m.nonEmpty,
 		Pct:           pct(m.nonEmpty, total),
-		Distinct:      int64(len(m.entries)),
+		Distinct:      int64(m.size()),
 		DistinctExact: !m.approx,
 	}
 
-	for _, e := range selectTop(m.entries, topN) {
-		vc := ValueCount{Value: e.key, Count: e.n, Pct: pct(e.n, total)}
+	for _, e := range m.top(topN) {
+		vc := ValueCount{Value: string(m.key(e)), Count: m.n[e], Pct: pct(m.n[e], total)}
 		if m.approx {
-			// A value is over-counted by at most e.over, and under-counted by at most what the
+			// A value is over-counted by at most its over, and under-counted by at most what the
 			// workers that no longer tracked it could have seen.
-			vc.MaxError = max(e.over, m.floorTotal-e.seen)
+			vc.MaxError = max(m.over[e], m.floorTotal-m.seen[e])
 		}
 		col.TopValues = append(col.TopValues, vc)
 	}
@@ -480,39 +427,40 @@ func (m *merged) column(topN int, total int64) Column {
 }
 
 // better orders entries most frequent first, ties by value so the order is deterministic.
-func better(a, b *entry) bool {
-	if a.n != b.n {
-		return a.n > b.n
+func (t *table) better(a, b int32) bool {
+	if t.n[a] != t.n[b] {
+		return t.n[a] > t.n[b]
 	}
-	return a.key < b.key
+	return bytes.Compare(t.key(a), t.key(b)) < 0
 }
 
-// selectTop returns the n best entries, best first, in O(len · log n) using a bounded heap whose
-// root is the worst entry kept so far.
-func selectTop(entries map[string]*entry, n int) []*entry {
-	h := make([]*entry, 0, min(n, len(entries)))
-	for _, e := range entries {
+// top returns the n best entries, best first, in O(size · log n) using a bounded heap whose root is
+// the worst entry kept so far.
+func (t *table) top(n int) []int32 {
+	h := make([]int32, 0, min(n, t.size()))
+	for e := range t.n {
+		e := int32(e)
 		switch {
 		case len(h) < n:
 			h = append(h, e)
 			for i := len(h) - 1; i > 0; {
 				parent := (i - 1) / heapArity
-				if !better(h[parent], h[i]) {
+				if !t.better(h[parent], h[i]) {
 					break
 				}
 				h[parent], h[i] = h[i], h[parent]
 				i = parent
 			}
-		case better(e, h[0]):
+		case t.better(e, h[0]):
 			h[0] = e
-			siftDownWorst(h, 0)
+			t.siftDownWorst(h, 0)
 		}
 	}
-	slices.SortFunc(h, func(a, b *entry) int {
+	slices.SortFunc(h, func(a, b int32) int {
 		switch {
-		case better(a, b):
+		case t.better(a, b):
 			return -1
-		case better(b, a):
+		case t.better(b, a):
 			return 1
 		default:
 			return 0
@@ -522,13 +470,13 @@ func selectTop(entries map[string]*entry, n int) []*entry {
 }
 
 // siftDownWorst restores the heap whose root is the worst entry.
-func siftDownWorst(h []*entry, i int) {
+func (t *table) siftDownWorst(h []int32, i int) {
 	for {
 		worst := i
-		if l := heapArity*i + 1; l < len(h) && better(h[worst], h[l]) {
+		if l := heapArity*i + 1; l < len(h) && t.better(h[worst], h[l]) {
 			worst = l
 		}
-		if r := heapArity*i + heapArity; r < len(h) && better(h[worst], h[r]) {
+		if r := heapArity*i + heapArity; r < len(h) && t.better(h[worst], h[r]) {
 			worst = r
 		}
 		if worst == i {
