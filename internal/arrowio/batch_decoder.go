@@ -32,10 +32,22 @@ type batchDecoder struct {
 	s       *sharedState
 	columns []columnMeta
 	buf     []scratch
+	maps    []mapScratch
+}
+
+// mapScratch holds the buffers one map column's entries are built in.
+type mapScratch struct {
+	keys         scratch
+	values       scratch
+	entryOffsets []uint32
+	valid        []bool
+	keyCol       record.Column
+	valueCol     record.Column
 }
 
 // NewBatchDecoder opens src for reading as column batches. It returns formatio.ErrNotColumnar for a
-// file with list, struct or otherwise unsupported columns, which have to be read as records.
+// file with list or struct columns, maps of anything but strings, or other unsupported columns,
+// which have to be read as records.
 //
 //nolint:ireturn // formatio.BatchDecoder is the constructor type streamio's format registry stores.
 func NewBatchDecoder(cfg options.Config, src options.Source) (formatio.BatchDecoder, error) {
@@ -47,12 +59,32 @@ func NewBatchDecoder(cfg options.Config, src options.Source) (formatio.BatchDeco
 	columns := make([]columnMeta, len(s.schema.Fields()))
 	for i, f := range s.schema.Fields() {
 		kind, semantic, classifyErr := classify(f.Type)
-		if classifyErr != nil || kind == record.KindMap || kind == record.KindList {
+		if classifyErr != nil || kind == record.KindList || (kind == record.KindMap && !isStringMap(f.Type)) {
 			return nil, formatio.ErrNotColumnar
 		}
 		columns[i] = columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic, index: i}
 	}
-	return &batchDecoder{s: s, columns: columns, buf: make([]scratch, len(columns))}, nil
+	return newBatchDecoderFor(s, columns), nil
+}
+
+func newBatchDecoderFor(s *sharedState, columns []columnMeta) *batchDecoder {
+	return &batchDecoder{
+		s: s, columns: columns, buf: make([]scratch, len(columns)), maps: make([]mapScratch, len(columns)),
+	}
+}
+
+// isStringMap reports whether dt is a map whose keys and values are strings, which is all the column
+// path reads.
+func isStringMap(dt arrow.DataType) bool {
+	mt, ok := dt.(*arrow.MapType)
+	if !ok {
+		return false
+	}
+	isString := func(t arrow.DataType) bool {
+		kind, _, err := classify(t)
+		return err == nil && kind == record.KindBytes
+	}
+	return isString(mt.KeyType()) && isString(mt.ItemType())
 }
 
 // Split returns up to limit decoders over the same file, this one first, capped at the record-batch
@@ -63,7 +95,7 @@ func (d *batchDecoder) Split(limit int) []formatio.BatchDecoder {
 	decoders := make([]formatio.BatchDecoder, 0, n)
 	decoders = append(decoders, d)
 	for range n - 1 {
-		decoders = append(decoders, &batchDecoder{s: d.s, columns: d.columns, buf: make([]scratch, len(d.columns))})
+		decoders = append(decoders, newBatchDecoderFor(d.s, d.columns))
 	}
 	return decoders
 }
@@ -114,7 +146,13 @@ func (d *batchDecoder) emit(
 	defer slice.Release()
 
 	for i, meta := range d.columns {
-		col, err := d.column(&d.buf[i], slice.Column(meta.index), meta)
+		var col record.Column
+		var err error
+		if meta.kind == record.KindMap {
+			col, err = d.mapColumn(&d.maps[i], slice.Column(meta.index), meta)
+		} else {
+			col, err = d.column(&d.buf[i], slice.Column(meta.index), meta)
+		}
 		if err != nil {
 			return fmt.Errorf("field %q: %w", meta.name, err)
 		}
@@ -122,6 +160,60 @@ func (d *batchDecoder) emit(
 	}
 	out.Rows = hi - lo
 	return fn(*out)
+}
+
+// mapColumn builds a map column from arr, whose entries sit side by side in its key and item arrays.
+func (d *batchDecoder) mapColumn(m *mapScratch, arr arrow.Array, meta columnMeta) (record.Column, error) {
+	a, ok := arr.(*array.Map)
+	if !ok {
+		return record.Column{}, fmt.Errorf("%w: %T", errUnsupportedArrowType, arr)
+	}
+	mt, ok := meta.dataType.(*arrow.MapType)
+	if !ok {
+		return record.Column{}, fmt.Errorf("%w: %s", errUnsupportedArrowType, meta.dataType)
+	}
+
+	// The array's offsets point into its whole key and item arrays, so cut those down to this row range.
+	// ValueOffsets is used because Offsets ignores where a sliced array starts.
+	m.entryOffsets = append(m.entryOffsets[:0], 0)
+	first, last := 0, 0
+	for i := range a.Len() {
+		lo, hi := a.ValueOffsets(i)
+		if i == 0 {
+			first = int(lo)
+		}
+		last = int(hi)
+		m.entryOffsets = append(m.entryOffsets, uint32(last-first)) //nolint:gosec // Bounded by a batch's size.
+	}
+
+	keys := array.NewSlice(a.Keys(), int64(first), int64(last))
+	defer keys.Release()
+	items := array.NewSlice(a.Items(), int64(first), int64(last))
+	defer items.Release()
+
+	var err error
+	m.keyCol, err = d.column(&m.keys, keys, columnMeta{name: "key", dataType: mt.KeyType(), kind: record.KindBytes})
+	if err != nil {
+		return record.Column{}, err
+	}
+	m.valueCol, err = d.column(
+		&m.values, items, columnMeta{name: "value", dataType: mt.ItemType(), kind: record.KindBytes},
+	)
+	if err != nil {
+		return record.Column{}, err
+	}
+
+	col := record.Column{
+		Name: meta.name, Kind: record.KindMap, EntryOffsets: m.entryOffsets, Keys: &m.keyCol, Values: &m.valueCol,
+	}
+	if a.NullN() > 0 {
+		m.valid = m.valid[:0]
+		for i := range a.Len() {
+			m.valid = append(m.valid, a.IsValid(i))
+		}
+		col.Valid = m.valid
+	}
+	return col, nil
 }
 
 // column builds one column's vector from arr.

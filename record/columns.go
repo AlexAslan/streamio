@@ -106,20 +106,17 @@ type Batch struct {
 	Rows    int
 }
 
-// AppendRow appends row i to rec as one field per column, leaving out the columns that are null and
-// the maps with no entries. It allocates for each map, so a hot path reads the columns instead.
+// AppendRow appends row i to rec as one field per column, in column order, leaving out the columns
+// that are null and the maps with no entries. It allocates for each map, so a hot path reads the
+// columns instead.
 func (b *Batch) AppendRow(rec Record, i int) Record {
 	for c := range b.Columns {
 		col := &b.Columns[c]
-		if col.IsNull(i) || col.Kind == KindMap {
+		if col.IsNull(i) {
 			continue
 		}
-		rec = rec.Append(col.Name, col.Value(i))
-	}
-	// Maps come last, as they do in a decoded record.
-	for c := range b.Columns {
-		col := &b.Columns[c]
-		if col.Kind != KindMap || col.IsNull(i) {
+		if col.Kind != KindMap {
+			rec = rec.Append(col.Name, col.Value(i))
 			continue
 		}
 		if value, _ := col.MapValue(i, nil); len(value.Map) > 0 {

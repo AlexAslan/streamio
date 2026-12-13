@@ -189,11 +189,14 @@ func readColumnValue(arr arrow.Array, i int, kind record.Kind, semantic record.S
 
 	switch kind {
 	case record.KindMap:
-		st, ok := arr.(*array.Struct)
-		if !ok {
-			return record.Value{}, fmt.Errorf("%w: %T is not a struct array", errUnsupportedArrowType, arr)
+		switch a := arr.(type) {
+		case *array.Struct:
+			return readStruct(a, i)
+		case *array.Map:
+			return readMap(a, i)
+		default:
+			return record.Value{}, fmt.Errorf("%w: %T is not a struct or map array", errUnsupportedArrowType, arr)
 		}
-		return readStruct(st, i)
 	case record.KindList:
 		l, ok := arr.(*array.List)
 		if !ok {
@@ -231,6 +234,46 @@ func readStruct(a *array.Struct, i int) (record.Value, error) {
 		entries = entries.Append(field.Name, v)
 	}
 
+	return record.Map(entries), nil
+}
+
+// readMap reads row i of a Map array as a record.KindMap: one field per entry, named by its key. A
+// key must be a string or binary, an entry whose value is null is left out, and a map with no
+// entries is null, as an empty Parquet map is.
+func readMap(a *array.Map, i int) (record.Value, error) {
+	mt, ok := a.DataType().(*arrow.MapType)
+	if !ok {
+		return record.Value{}, fmt.Errorf("%w: map array has non-map type %s", errUnsupportedArrowType, a.DataType())
+	}
+	keyKind, _, err := classify(mt.KeyType())
+	if err != nil || keyKind != record.KindBytes {
+		return record.Value{}, fmt.Errorf("%w: map key type %s is not a string", errUnsupportedArrowType, mt.KeyType())
+	}
+	itemKind, itemSemantic, err := classify(mt.ItemType())
+	if err != nil {
+		return record.Value{}, err
+	}
+
+	start, end := a.ValueOffsets(i)
+	keys, items := a.Keys(), a.Items()
+
+	entries := make(record.Record, 0, end-start)
+	for j := int(start); j < int(end); j++ {
+		if keys.IsNull(j) {
+			continue
+		}
+		v, itemErr := readColumnValue(items, j, itemKind, itemSemantic)
+		if itemErr != nil {
+			return record.Value{}, itemErr
+		}
+		if v.IsNull() {
+			continue
+		}
+		entries = entries.Append(keys.ValueStr(j), v)
+	}
+	if len(entries) == 0 {
+		return record.Null(), nil
+	}
 	return record.Map(entries), nil
 }
 
