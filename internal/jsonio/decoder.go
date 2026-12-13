@@ -337,8 +337,11 @@ func (d *ObjectDecoder) readString() ([]byte, error) {
 // is what the vast majority of NDJSON fields are and it avoids a lossy float round trip, and as a
 // float64 otherwise — a fraction, an exponent, or a magnitude past int64.
 func (d *ObjectDecoder) numberFromToken(tok jsontext.Token) (record.Value, error) {
-	if i, err := tok.Int(); err == nil {
-		return record.Int64(i, record.SemanticNone), nil
+	// A fraction or exponent is a float for certain; asking Int first would allocate an error for it.
+	if !strings.ContainsAny(tok.String(), ".eE") {
+		if i, err := tok.Int(); err == nil {
+			return record.Int64(i, record.SemanticNone), nil
+		}
 	}
 	f, err := tok.Float()
 	if err != nil {

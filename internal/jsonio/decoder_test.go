@@ -302,3 +302,17 @@ func TestObjectDecoder_NestedErrorNamesFullPath(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"a.b.c"`)
 }
+
+// TestObjectDecoder_Decode_FloatsDoNotAllocate pins that reading a fraction or an exponent costs no
+// allocation: asking for an integer first used to build an error for every float.
+func TestObjectDecoder_Decode_FloatsDoNotAllocate(t *testing.T) {
+	line := []byte(`{"id":1,"score":98.6,"big":1e3,"neg":-0.5}`)
+	dec := jsonio.NewObjectDecoder()
+	rec, err := dec.Decode(nil, line)
+	require.NoError(t, err)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		rec, _ = dec.Decode(rec.Reset(), line)
+	})
+	assert.InDelta(t, 0, allocs, 0.01)
+}
