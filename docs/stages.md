@@ -86,8 +86,10 @@ spooled), so a second pass is cheap.
 `streamio.ConsumeColumns` gives a consumer the same rows as typed column vectors (`record.Batch`)
 instead of a `record.Record` per row, which skips building records at all. It is for a consumer that
 writes its own per-row output and wants the cheapest read. It works for Parquet and Arrow files with
-flat columns and no filters or transforms; anything else returns `streamio.ErrNotColumnar`, and the
-caller falls back to `ConsumeFile`. `Batch.AppendRow` rebuilds a `Record` from one row when a
+flat columns, and for Parquet maps of strings (`record.KindMap`: `Keys`, `Values` and `EntryOffsets`
+hold every row's entries side by side), with no filters or transforms; anything else returns
+`streamio.ErrNotColumnar`, and the caller falls back to `ConsumeFile`. A map entry whose value is null
+is skipped, and a null or empty map has no field in a rebuilt record. `Batch.AppendRow` rebuilds a `Record` from one row when a
 consumer wants both.
 
 A batch holds at most `WithBatchSize` rows, and a Parquet read keeps only that many rows plus one

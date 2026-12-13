@@ -281,7 +281,7 @@ func (d *recordDecoder) collectMapLeaf(field, leaf string, columnValues []parque
 		if v.IsNull() {
 			continue
 		}
-		if leaf == "key" {
+		if leaf == mapKeyLeaf {
 			d.mapKeys[field] = append(d.mapKeys[field], d.internKey(v.ByteArray()))
 			continue
 		}

@@ -9,6 +9,10 @@ package record
 type Column struct {
 	// Name is the column's name.
 	Name string
+	// Keys and Values hold a KindMap column's entries: one row each per entry across the whole batch.
+	// Row i of the map owns entries EntryOffsets[i] up to EntryOffsets[i+1]. A value that is null in
+	// Values has no entry in the map.
+	Keys, Values *Column
 	// Valid says which rows have a value; nil means every row does.
 	Valid []bool
 	// Ints holds the rows of a KindInt64 column.
@@ -22,12 +26,15 @@ type Column struct {
 	Offsets []uint32
 	// Indexes, DictData and DictOffsets hold a KindBytes column that is dictionary-encoded, in place
 	// of Data and Offsets: row i is dictionary entry Indexes[i], which is
-	// DictData[DictOffsets[e]:DictOffsets[e+1]]. DictID names the dictionary, so a consumer can keep
-	// something derived from its entries for as long as the ID is unchanged.
+	// DictData[DictOffsets[e]:DictOffsets[e+1]].
 	Indexes     []int32
 	DictData    []byte
 	DictOffsets []uint32
-	DictID      uint64
+	// EntryOffsets says where each row's entries start in a KindMap column's Keys and Values.
+	EntryOffsets []uint32
+	// DictID names the dictionary, so a consumer can keep something derived from its entries for as
+	// long as the ID is unchanged.
+	DictID uint64
 	// Kind is the vector this column uses.
 	Kind Kind
 	// Semantic refines how the values are read, as it does for a Value.
@@ -43,7 +50,31 @@ func (c *Column) IsNull(i int) bool {
 	return c.Valid != nil && !c.Valid[i]
 }
 
-// Value returns row i as a Value, referencing the column's buffers without copying them.
+// Entries returns the range of Keys and Values rows that make up row i of a KindMap column.
+func (c *Column) Entries(i int) (int, int) {
+	return int(c.EntryOffsets[i]), int(c.EntryOffsets[i+1])
+}
+
+// MapValue returns row i of a KindMap column as a Map value, built into entries. It allocates only
+// when entries has to grow.
+func (c *Column) MapValue(i int, entries Record) (Value, Record) {
+	entries = entries[:0]
+	if c.IsNull(i) {
+		return Null(), entries
+	}
+	lo, hi := c.Entries(i)
+	for e := lo; e < hi; e++ {
+		if c.Values.IsNull(e) {
+			continue
+		}
+		key := c.Keys.Value(e)
+		entries = entries.Append(string(key.Str), c.Values.Value(e))
+	}
+	return Map(entries), entries
+}
+
+// Value returns row i as a Value, referencing the column's buffers without copying them. A KindMap
+// column has no Value of its own: use MapValue for it.
 func (c *Column) Value(i int) Value {
 	if c.IsNull(i) {
 		return Null()
@@ -75,12 +106,24 @@ type Batch struct {
 	Rows    int
 }
 
-// AppendRow appends row i to rec as one field per column, leaving out the columns that are null.
+// AppendRow appends row i to rec as one field per column, leaving out the columns that are null and
+// the maps with no entries. It allocates for each map, so a hot path reads the columns instead.
 func (b *Batch) AppendRow(rec Record, i int) Record {
 	for c := range b.Columns {
 		col := &b.Columns[c]
-		if !col.IsNull(i) {
-			rec = rec.Append(col.Name, col.Value(i))
+		if col.IsNull(i) || col.Kind == KindMap {
+			continue
+		}
+		rec = rec.Append(col.Name, col.Value(i))
+	}
+	// Maps come last, as they do in a decoded record.
+	for c := range b.Columns {
+		col := &b.Columns[c]
+		if col.Kind != KindMap || col.IsNull(i) {
+			continue
+		}
+		if value, _ := col.MapValue(i, nil); len(value.Map) > 0 {
+			rec = rec.Append(col.Name, value)
 		}
 	}
 	return rec

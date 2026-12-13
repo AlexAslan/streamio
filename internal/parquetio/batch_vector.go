@@ -115,20 +115,22 @@ func newDictionary(d parquetgo.Dictionary, meta columnMeta) *dictionary {
 type pageCursor struct {
 	pages parquetgo.Pages
 	page  parquetgo.Page
-	meta  columnMeta
 	dict  *dictionary
 
 	// The current page's values, of which only the set matching the column's kind is used.
-	levels  []byte
-	indexes []int32
-	bools   []byte
-	i32     []int32
-	i64     []int64
-	f32     []float32
-	f64     []float64
-	bytes   []byte
-	offsets []uint32
-	fixed   int
+	levels []byte
+	// reps and defs are a repeated leaf's levels, one pair per slot.
+	reps, defs []byte
+	indexes    []int32
+	bools      []byte
+	i32        []int32
+	i64        []int64
+	f32        []float32
+	f64        []float64
+	bytes      []byte
+	offsets    []uint32
+	meta       columnMeta
+	fixed      int
 
 	// left is how many rows the page has not given out, and next the next non-null value.
 	left, next int
@@ -170,8 +172,11 @@ func (c *pageCursor) load() (bool, error) {
 	}
 	c.page = page
 	c.left, c.next, c.rowOfPage = int(page.NumValues()), 0, 0
-	c.levels = nil
-	if c.meta.optional && page.NumNulls() > 0 {
+	c.levels, c.reps, c.defs = nil, nil, nil
+	switch {
+	case c.meta.maxRep > 0:
+		c.reps, c.defs = page.RepetitionLevels(), page.DefinitionLevels()
+	case c.meta.optional && page.NumNulls() > 0:
 		c.levels = page.DefinitionLevels()
 	}
 
