@@ -8,7 +8,8 @@ in that order. Each worker builds its own stage instances from factories, so sta
 without locking. Rejected records are compacted out of the batch by swapping, which keeps every
 record's reusable buffers in place for the decoder's next fill. A transform's output lives in a
 per-worker `record.Arena` reset at the start of each batch. `ConsumeFile` reuses the same pool with
-a consumer in place of the encoder, and `ProfileFile` is built on it. See
+a consumer in place of the encoder, and `ProfileFile` is built on it. `ConsumeColumns` skips records
+entirely for a consumer that reads typed column vectors (Parquet or Arrow with flat columns or string maps, or Arrow lists and structs, no stages). See
 [stages.md](stages.md) for the contract.
 
 ## Input detection
@@ -178,9 +179,24 @@ place. Numbers and dates render into a reused scratch buffer through `jsonio`'s 
 Only a first-seen value copies its key, and flat records resolve each field's column from a
 per-position cache instead of hashing its path.
 
-Memory is bounded per attribute by `WithProfileMaxDistinct`. A column counts exactly until it holds
-that many distinct values, then switches to Space-Saving: the least-counted value is evicted for
+Memory is bounded per attribute by `WithProfileMaxDistinct`, shared across the workers (each gets
+`max(limit / workers, min(10,000, limit))`, so memory stays flat as workers are added). A column
+counts exactly until a worker holds that many distinct values, then switches to Space-Saving: the least-counted value is evicted for
 each newcomer, which inherits that count, so frequent values always survive and a tracked value is
 never under-counted. Each worker's eviction floor is kept so `Merge` can report, per value, how far
-an estimate may be off (`ValueCount.MaxError`). `Merge` adopts the first worker's maps instead of
-copying them and selects the top values with a bounded heap, so it costs O(distinct · log topN).
+an estimate may be off (`ValueCount.MaxError`). Counts live in a compact, pointer-free hash table (flat arrays plus a key arena, `counter.go`)
+rather than a map of pointers, which is what keeps per-value memory small and GC cheap. `Merge`
+adopts the first worker's table instead of copying it and selects the top values with a bounded heap, so it costs O(distinct · log topN).
+
+## Column-wise profiling
+
+`stats` on Parquet and Arrow skips the record path. A `formatio.ColumnDecoder` hands each page's values to
+`profile.Collector.ConsumeColumn` as typed vectors: fixed-width values as raw 64-bit patterns, byte
+strings as offsets into one buffer, and dictionary-encoded pages as distinct keys with counts. Values
+are counted by their raw form and rendered to text only when profiles are merged, using the same
+classification as the record decoder, so both paths give the same result. Inputs with map, list or nested
+columns, `--where`, or transforms use the record path.
+
+Once a column holds `--max-distinct` values, its counter keeps entries grouped by count (a stream
+summary) rather than in a heap, so evicting the least-counted entry and raising a count by one take
+constant time. That halves the cost of counting columns whose values are nearly all different.

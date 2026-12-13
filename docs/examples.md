@@ -364,9 +364,9 @@ and so on. Add `--csv-has-header` and the real names and 1,000 records appear.
 
 ### High-cardinality columns and `--max-distinct`
 
-Counting every distinct value costs memory proportional to how many there are, so each decode
-worker tracks at most `--max-distinct` values per attribute exactly (100,000 by default). Past
-that, counts become estimates and the attribute is marked:
+Counting every distinct value costs memory proportional to how many there are, so at most
+`--max-distinct` values per attribute are tracked exactly (100,000 by default), shared across the
+decode workers, each of which tracks at least 10,000. Past that, counts become estimates and the attribute is marked:
 
 ```
 $ streamio stats --in users.ndjson --columns id,country --max-distinct 50 --top 2
@@ -383,6 +383,10 @@ top values of id (approximate: distinct limit reached):
 Non-empty counts and percentages stay exact. The approximation suits *skewed* columns, where a few
 values dominate and survive the limit; a column of unique ids has nothing meaningful to rank, as the
 output shows. `country` is below the limit and stays exact.
+
+Which entries survive among equally-counted values can depend on `--workers`, because each worker
+counts its own share before the results merge. The error bounds hold for any worker count; use
+`--workers 1` when you need the same approximate output on every run.
 
 ### Awkward values are made safe to print
 
@@ -421,7 +425,16 @@ top values of country:
 ```
 
 A file smaller than one chunk (32 MiB by default) is read by a single worker whatever `--workers`
-says; lower `--chunk-size` to spread a smaller file across workers.
+says; lower `--chunk-size` to spread a smaller file across workers. `stats` uses one worker per CPU by
+default, since a profile has no row order to keep; pass `--workers 1` to read serially.
+
+On a large file, `--progress` shows the share read, the row rate and the time left on stderr (the
+result still goes to stdout):
+
+```
+$ streamio stats --in events.parquet --progress
+ 37.4% of 40.1 GiB, 61217280 records, 3.2M rows/s, ETA 41s
+```
 
 `--workers auto` uses one worker per CPU. It is opt-in: the default is one worker. Above one
 worker, `convert` to JSON no longer writes rows in input order, and CPU time rises along with the

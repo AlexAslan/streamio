@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -54,6 +55,7 @@ type statsFlags struct {
 	maxRowErrors  int
 	top           int
 	csvHasHeader  bool
+	progress      bool
 }
 
 func getStatsCmd() *cobra.Command {
@@ -73,12 +75,13 @@ value [list], and an attribute repeated within one record counts once. A value i
 text it renders as, so the number 1 and the string "1" are one value. CSV and TSV have no header
 unless --csv-has-header is given, in which case the first row names the columns.
 
-Counting distinct values costs memory in proportion to how many there are, so each decode worker
-tracks at most --max-distinct values per attribute exactly. Past that it keeps approximate counts of
-the most frequent values instead: the attribute is marked with + in the table, its counts are
-estimates, and ~ marks a count that may be off. Non-empty counts and percentages stay exact.
+Counting distinct values costs memory in proportion to how many there are, so at most
+--max-distinct values per attribute are tracked exactly, shared across the decode workers (each
+tracks at least 10,000). Past that it keeps approximate counts of the most frequent values instead:
+the attribute is marked with + in the table, its counts are estimates, and ~ marks a count that
+may be off. Non-empty counts and percentages stay exact.
 
-Columns appear in first-seen order. With --workers above 1 and NDJSON whose keys differ from record
+Columns appear in first-seen order. With more than one worker (the default) and NDJSON whose keys differ from record
 to record, that order can vary between runs. A file under one chunk (32 MiB by default) is read by
 a single worker; lower --chunk-size to spread a smaller file across workers.`,
 		SilenceUsage: true,
@@ -94,12 +97,15 @@ a single worker; lower --chunk-size to spread a smaller file across workers.`,
 	cmd.Flags().StringVar(&flags.output, "output", outputTable, "output rendering: table|json")
 	cmd.Flags().IntVar(&flags.top, "top", defaultStatsTop, "most frequent values to show per attribute (at least 1)")
 	cmd.Flags().IntVar(&flags.maxDistinct, "max-distinct", 0,
-		"distinct values tracked exactly per attribute per worker (0 = default 100000)")
+		"distinct values tracked exactly per attribute, shared across workers (0 = default 100000)")
 	cmd.Flags().StringSliceVar(&flags.columns, "columns", nil,
-		"only profile these attributes and what is nested under them (comma-separated)")
+		"only profile these attributes and what is nested under them (comma-separated); "+
+			"a Parquet or Arrow file skips reading the other columns, unless --where is set")
+	cmd.Flags().BoolVar(&flags.progress, "progress", false,
+		"show progress (share read, rows/s, time left) on stderr while profiling")
 	cmd.Flags().IntVar(&flags.maxValueWidth, "max-value-width", defaultMaxValueWidth,
 		"truncate displayed values to this many characters")
-	cmd.Flags().Var(newWorkersValue(&flags.workers), "workers", workersUsage)
+	cmd.Flags().Var(newWorkersValue(&flags.workers), "workers", statsWorkersUsage)
 	cmd.Flags().IntVar(&flags.batchSize, "batch-size", 0, "records decoded per batch (0 = default)")
 	cmd.Flags().IntVar(&flags.chunkSize, "chunk-size", 0, "NDJSON/CSV/TSV work-queue chunk size in bytes (0 = default)")
 	cmd.Flags().IntVar(&flags.maxOpenReader, "max-open-readers", 0,
@@ -185,9 +191,12 @@ func buildStatsOptions(flags statsFlags) ([]streamio.Option, error) {
 	if len(flags.columns) > 0 {
 		opts = append(opts, streamio.WithProfileColumns(flags.columns...))
 	}
-	if flags.workers > 0 {
-		opts = append(opts, streamio.WithParallelWorkers(flags.workers))
+	// A profile has no row order to keep, so unlike convert it reads in parallel unless told not to.
+	workers := flags.workers
+	if workers <= 0 {
+		workers = runtime.GOMAXPROCS(0)
 	}
+	opts = append(opts, streamio.WithParallelWorkers(workers))
 	return opts, nil
 }
 
@@ -202,6 +211,12 @@ func runStats(ctx context.Context, w io.Writer, flags statsFlags) error {
 	opts, err := buildStatsOptions(flags)
 	if err != nil {
 		return err
+	}
+
+	if flags.progress {
+		printer := newProgressPrinter(os.Stderr)
+		defer printer.finish()
+		opts = append(opts, streamio.WithProfileProgress(printer.report))
 	}
 
 	prof, err := streamio.ProfileFile(ctx, flags.in, opts...)

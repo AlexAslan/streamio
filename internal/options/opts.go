@@ -4,6 +4,7 @@ package options
 
 import (
 	"io"
+	"strings"
 
 	"github.com/AlexAslan/streamio/record"
 )
@@ -20,19 +21,19 @@ type Source struct {
 // Config holds the options passed to Process.
 type Config struct {
 	Transformer         Transformer
-	RowFilters          []RowFilterFactory
-	RecordTransforms    []RecordTransformFactory
 	OptionErr           error
 	Logger              Logger
 	OnRowErrorSkip      func(err error)
 	OutputFormat        OutputFormat
 	InputCompression    Compression
 	InputFormat         OutputFormat
+	RecordTransforms    []RecordTransformFactory
+	RowFilters          []RowFilterFactory
 	Profile             ProfileConfig
 	Run                 RunConfig
+	Parquet             ParquetConfig
 	MaxDecompressedSize int64
 	NDJSON              NDJSONConfig
-	Parquet             ParquetConfig
 	MaxRowErrors        int
 	CSV                 CSVConfig
 }
@@ -40,6 +41,9 @@ type Config struct {
 // RunConfig holds settings for the decode/dispatch pool that apply no matter which format is
 // being read or written.
 type RunConfig struct {
+	// Columns, when non-empty, restricts decoding to the top-level columns these names select, in the
+	// formats that can leave the others unread.
+	Columns []string
 	// ReadBufferSize is the read buffer size, in bytes, used while scanning the input file.
 	ReadBufferSize int
 	// BatchSize is how many decoded documents a decode worker batches into one send to a dispatch
@@ -56,6 +60,8 @@ type RunConfig struct {
 
 // ProfileConfig holds settings specific to profiling a file.
 type ProfileConfig struct {
+	// Progress, when set, is called about twice a second while a profile runs.
+	Progress func(bytesRead, totalBytes, records int64)
 	// Columns, when non-empty, restricts the profile to these attribute paths.
 	Columns []string
 	// TopN is how many most-frequent values are kept per attribute.
@@ -117,6 +123,13 @@ type RecordTransform interface {
 type RecordConsumer interface {
 	// Consume reads batch. The records are reused for the next batch, so nothing may be retained.
 	Consume(batch []record.Record) error
+}
+
+// ColumnConsumer receives batches of rows stored column by column, without producing any output.
+// One instance serves one decode worker.
+type ColumnConsumer interface {
+	// ConsumeBatch reads batch. Its vectors are reused for the next batch, so nothing may be retained.
+	ConsumeBatch(batch record.Batch) error
 }
 
 // MissCounter is implemented by a RowFilter that counts comparisons it could not make because a
@@ -186,6 +199,27 @@ func WithMaxOpenReaders(n int) Option {
 	return func(o *Config) { o.Parquet.MaxOpenReaders = n }
 }
 
+// WithColumns restricts decoding to the top-level columns names select, for the formats that can skip
+// the rest (Parquet and Arrow). Other formats read every column.
+func WithColumns(names ...string) Option {
+	return func(o *Config) { o.Run.Columns = names }
+}
+
+// ColumnSelected reports whether names select the top-level column field: a name selects a column
+// when it equals it, falls under it ("attributes.region" for a map column), or is a prefix of it.
+// With no names every column is selected.
+func ColumnSelected(names []string, field string) bool {
+	if len(names) == 0 {
+		return true
+	}
+	for _, n := range names {
+		if n == field || strings.HasPrefix(n, field+".") || strings.HasPrefix(field, n+".") {
+			return true
+		}
+	}
+	return false
+}
+
 // WithCSVDelimiter sets the field delimiter CSV or TSV reads and writes. Pass ',' for CSV or '\t'
 // for TSV; the zero value falls back to the format's own default.
 func WithCSVDelimiter(r rune) Option {
@@ -252,6 +286,11 @@ func WithTransforms(rules ...PathTransformRule) Option {
 // back to the default.
 func WithProfileTopN(n int) Option {
 	return func(o *Config) { o.Profile.TopN = n }
+}
+
+// WithProfileProgress reports a profile's progress to fn while it runs.
+func WithProfileProgress(fn func(bytesRead, totalBytes, records int64)) Option {
+	return func(o *Config) { o.Profile.Progress = fn }
 }
 
 // WithProfileMaxDistinct caps how many distinct values a profile counts per attribute. n<=0 falls

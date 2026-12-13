@@ -3,6 +3,7 @@
 package parquetio
 
 import (
+	"slices"
 	"sync/atomic"
 
 	parquetgo "github.com/parquet-go/parquet-go"
@@ -13,14 +14,22 @@ import (
 
 type columnMeta struct {
 	logicalType *format.LogicalType
+	kind        parquetgo.Kind
+	repeated    bool
+	optional    bool
+	// maxRep and maxDef are the leaf's deepest repetition and definition levels.
+	maxRep, maxDef int
 }
 
 // sharedState is read-only once built and shared by every decode worker.
 type sharedState struct {
-	readerSlots  chan struct{}
-	leafPaths    [][]string
-	columnMeta   []columnMeta
-	rowGroups    []parquetgo.RowGroup
+	readerSlots chan struct{}
+	leafPaths   [][]string
+	columnMeta  []columnMeta
+	rowGroups   []parquetgo.RowGroup
+	readSchema  *parquetgo.Schema
+	// chunkIndex maps each leaf of the (possibly projected) schema to its column chunk in the file.
+	chunkIndex   []int
 	mapOrder     []string
 	nextRowGroup atomic.Int64
 
@@ -37,8 +46,15 @@ func openShared(cfg options.Config, src options.Source) (*sharedState, error) {
 	}
 
 	schema := pf.Schema()
+	fileLeaves := schema.Columns()
+	readSchema := projectSchema(schema, cfg.Run.Columns)
+	if readSchema != nil {
+		schema = readSchema
+	}
 	leafPaths := schema.Columns()
 	s := &sharedState{
+		readSchema:  readSchema,
+		chunkIndex:  chunkIndexes(fileLeaves, leafPaths),
 		leafPaths:   leafPaths,
 		columnMeta:  buildColumnMeta(schema, leafPaths),
 		mapOrder:    mapFieldOrder(leafPaths),
@@ -53,4 +69,14 @@ func openShared(cfg options.Config, src options.Source) (*sharedState, error) {
 	}
 
 	return s, nil
+}
+
+// chunkIndexes finds each of leaves among fileLeaves, so a projected schema's leaf can be read from
+// the file's column chunk.
+func chunkIndexes(fileLeaves, leaves [][]string) []int {
+	idx := make([]int, len(leaves))
+	for i, path := range leaves {
+		idx[i] = slices.IndexFunc(fileLeaves, func(p []string) bool { return slices.Equal(p, path) })
+	}
+	return idx
 }
