@@ -18,12 +18,16 @@ const defaultBatchRows = 1000
 
 // scratch holds the buffers one column's vectors are built in, reused batch after batch.
 type scratch struct {
-	valid  []bool
-	ints   []int64
-	floats []float64
-	bools  []bool
-	data   []byte
-	offs   []uint32
+	kids         []scratch
+	cols         []record.Column
+	entryOffsets []uint32
+	valid        []bool
+	ints         []int64
+	floats       []float64
+	bools        []bool
+	data         []byte
+	offs         []uint32
+	child        record.Column
 }
 
 // batchDecoder reads record batches as row-aligned column vectors, cutting each into batches of at
@@ -62,7 +66,7 @@ func NewBatchDecoder(cfg options.Config, src options.Source) (formatio.BatchDeco
 			continue
 		}
 		kind, semantic, classifyErr := classify(f.Type)
-		if classifyErr != nil || kind == record.KindList || (kind == record.KindMap && !isStringMap(f.Type)) {
+		if classifyErr != nil || !columnar(f.Type) {
 			return nil, formatio.ErrNotColumnar
 		}
 		columns = append(columns, columnMeta{name: f.Name, dataType: f.Type, kind: kind, semantic: semantic, index: i})
@@ -73,6 +77,36 @@ func NewBatchDecoder(cfg options.Config, src options.Source) (formatio.BatchDeco
 func newBatchDecoderFor(s *sharedState, columns []columnMeta) *batchDecoder {
 	return &batchDecoder{
 		s: s, columns: columns, buf: make([]scratch, len(columns)), maps: make([]mapScratch, len(columns)),
+	}
+}
+
+// columnar reports whether the column path can read a top-level column of type dt: a flat column, a
+// map of strings, or a list or struct whose elements and fields are, in turn, flat or lists or structs.
+func columnar(dt arrow.DataType) bool {
+	if _, isMap := dt.(*arrow.MapType); isMap {
+		return isStringMap(dt)
+	}
+	return nested(dt)
+}
+
+// nested reports whether dt is a flat type, or a list or struct made only of such types and of lists
+// and structs. A map inside a list or struct is not read column by column.
+func nested(dt arrow.DataType) bool {
+	switch t := dt.(type) {
+	case *arrow.ListType:
+		return nested(t.Elem())
+	case *arrow.StructType:
+		for _, f := range t.Fields() {
+			if !nested(f.Type) {
+				return false
+			}
+		}
+		return true
+	case *arrow.MapType:
+		return false
+	default:
+		_, _, err := classify(dt)
+		return err == nil
 	}
 }
 
@@ -151,7 +185,7 @@ func (d *batchDecoder) emit(
 	for i, meta := range d.columns {
 		var col record.Column
 		var err error
-		if meta.kind == record.KindMap {
+		if _, isMap := meta.dataType.(*arrow.MapType); isMap {
 			col, err = d.mapColumn(&d.maps[i], slice.Column(meta.index), meta)
 		} else {
 			col, err = d.column(&d.buf[i], slice.Column(meta.index), meta)
@@ -219,6 +253,75 @@ func (d *batchDecoder) mapColumn(m *mapScratch, arr arrow.Array, meta columnMeta
 	return col, nil
 }
 
+// listColumn fills col, a list column, from a: its elements sit side by side in the array's values, cut
+// down to the rows being built. ValueOffsets is used because Offsets ignores where a slice starts.
+func (d *batchDecoder) listColumn(b *scratch, a *array.List, col record.Column) (record.Column, error) {
+	lt, ok := a.DataType().(*arrow.ListType)
+	if !ok {
+		return col, fmt.Errorf("%w: %s", errUnsupportedArrowType, a.DataType())
+	}
+	elemKind, elemSemantic, err := classify(lt.Elem())
+	if err != nil {
+		return col, err
+	}
+
+	b.entryOffsets = append(b.entryOffsets[:0], 0)
+	first, last := 0, 0
+	for i := range a.Len() {
+		lo, hi := a.ValueOffsets(i)
+		if i == 0 {
+			first = int(lo)
+		}
+		last = int(hi)
+		b.entryOffsets = append(b.entryOffsets, uint32(last-first)) //nolint:gosec // Bounded by a batch's size.
+	}
+
+	elems := array.NewSlice(a.ListValues(), int64(first), int64(last))
+	defer elems.Release()
+	if len(b.kids) < 1 {
+		b.kids = make([]scratch, 1)
+	}
+	b.child, err = d.column(&b.kids[0], elems, columnMeta{
+		name: "element", dataType: lt.Elem(), kind: elemKind, semantic: elemSemantic,
+	})
+	if err != nil {
+		return col, err
+	}
+	col.Values, col.EntryOffsets = &b.child, b.entryOffsets
+	return col, nil
+}
+
+// structColumn fills col, a struct column, from a: one column per field, each with a row per row of the
+// struct.
+func (d *batchDecoder) structColumn(b *scratch, a *array.Struct, col record.Column) (record.Column, error) {
+	st, ok := a.DataType().(*arrow.StructType)
+	if !ok {
+		return col, fmt.Errorf("%w: %s", errUnsupportedArrowType, a.DataType())
+	}
+
+	n := st.NumFields()
+	if len(b.kids) < n {
+		b.kids = make([]scratch, n)
+	}
+	b.cols = b.cols[:0]
+	for f := range n {
+		field := st.Field(f)
+		kind, semantic, err := classify(field.Type)
+		if err != nil {
+			return col, fmt.Errorf("field %q: %w", field.Name, err)
+		}
+		child, err := d.column(&b.kids[f], a.Field(f), columnMeta{
+			name: field.Name, dataType: field.Type, kind: kind, semantic: semantic,
+		})
+		if err != nil {
+			return col, fmt.Errorf("field %q: %w", field.Name, err)
+		}
+		b.cols = append(b.cols, child)
+	}
+	col.Children = b.cols
+	return col, nil
+}
+
 // column builds one column's vector from arr.
 func (d *batchDecoder) column(b *scratch, arr arrow.Array, meta columnMeta) (record.Column, error) {
 	col := record.Column{Name: meta.name, Kind: meta.kind, Semantic: meta.semantic}
@@ -230,6 +333,18 @@ func (d *batchDecoder) column(b *scratch, arr arrow.Array, meta columnMeta) (rec
 		col.Valid = b.valid
 	}
 
+	switch a := arr.(type) {
+	case *array.List:
+		return d.listColumn(b, a, col)
+	case *array.Struct:
+		return d.structColumn(b, a, col)
+	default:
+		return scalarColumn(b, arr, col)
+	}
+}
+
+// scalarColumn fills col, a flat column, from arr.
+func scalarColumn(b *scratch, arr arrow.Array, col record.Column) (record.Column, error) {
 	switch a := arr.(type) {
 	case *array.Boolean:
 		b.bools = b.bools[:0]
@@ -272,7 +387,7 @@ func (d *batchDecoder) column(b *scratch, arr arrow.Array, meta columnMeta) (rec
 	case *array.Float64:
 		col.Floats = a.Float64Values()
 	default:
-		if meta.kind != record.KindBytes {
+		if col.Kind != record.KindBytes {
 			return col, fmt.Errorf("%w: %T", errUnsupportedArrowType, arr)
 		}
 		col.Data, col.Offsets = bytesOf(b, arr)

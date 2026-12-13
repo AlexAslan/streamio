@@ -11,8 +11,11 @@ type Column struct {
 	Name string
 	// Keys and Values hold a KindMap column's entries: one row each per entry across the whole batch.
 	// Row i of the map owns entries EntryOffsets[i] up to EntryOffsets[i+1]. A value that is null in
-	// Values has no entry in the map.
+	// Values has no entry in the map. A KindList column keeps its elements in Values alone, the same way.
 	Keys, Values *Column
+	// Children holds the fields of a struct, which is a KindMap column with no Keys: each field is a
+	// column with one entry per row of the struct, null where the struct is.
+	Children []Column
 	// Valid says which rows have a value; nil means every row does.
 	Valid []bool
 	// Ints holds the rows of a KindInt64 column.
@@ -30,7 +33,8 @@ type Column struct {
 	Indexes     []int32
 	DictData    []byte
 	DictOffsets []uint32
-	// EntryOffsets says where each row's entries start in a KindMap column's Keys and Values.
+	// EntryOffsets says where each row's entries start in a KindMap column's Keys and Values, or a
+	// KindList column's Values.
 	EntryOffsets []uint32
 	// DictID names the dictionary, so a consumer can keep something derived from its entries for as
 	// long as the ID is unchanged.
@@ -73,8 +77,49 @@ func (c *Column) MapValue(i int, entries Record) (Value, Record) {
 	return Map(entries), entries
 }
 
-// Value returns row i as a Value, referencing the column's buffers without copying them. A KindMap
-// column has no Value of its own: use MapValue for it.
+// Nested reports whether the column is a list or a struct, whose rows are built with NestedValue.
+func (c *Column) Nested() bool {
+	return c.Kind == KindList || (c.Kind == KindMap && c.Keys == nil)
+}
+
+// NestedValue returns row i of a list or a struct column as a List or Map value, with every element
+// or field built, so it allocates. A struct's fields that are null are kept as null values and a list's
+// elements likewise.
+func (c *Column) NestedValue(i int) Value {
+	if c.IsNull(i) {
+		return Null()
+	}
+	if c.Kind == KindList {
+		lo, hi := c.Entries(i)
+		elements := make([]Value, 0, hi-lo)
+		for e := lo; e < hi; e++ {
+			elements = append(elements, c.Values.anyValue(e))
+		}
+		return List(elements)
+	}
+
+	fields := make(Record, 0, len(c.Children))
+	for f := range c.Children {
+		fields = fields.Append(c.Children[f].Name, c.Children[f].anyValue(i))
+	}
+	return Map(fields)
+}
+
+// anyValue returns row i whatever the column's kind is.
+func (c *Column) anyValue(i int) Value {
+	switch {
+	case c.Nested():
+		return c.NestedValue(i)
+	case c.Kind == KindMap:
+		value, _ := c.MapValue(i, nil)
+		return value
+	default:
+		return c.Value(i)
+	}
+}
+
+// Value returns row i as a Value, referencing the column's buffers without copying them. A map, list or
+// struct column has no Value of its own: use MapValue or NestedValue for it.
 func (c *Column) Value(i int) Value {
 	if c.IsNull(i) {
 		return Null()
@@ -107,12 +152,16 @@ type Batch struct {
 }
 
 // AppendRow appends row i to rec as one field per column, in column order, leaving out the columns
-// that are null and the maps with no entries. It allocates for each map, so a hot path reads the
-// columns instead.
+// that are null and the maps with no entries. It allocates for each map, list and struct, so a hot
+// path reads the columns instead.
 func (b *Batch) AppendRow(rec Record, i int) Record {
 	for c := range b.Columns {
 		col := &b.Columns[c]
 		if col.IsNull(i) {
+			continue
+		}
+		if col.Nested() {
+			rec = rec.Append(col.Name, col.NestedValue(i))
 			continue
 		}
 		if col.Kind != KindMap {

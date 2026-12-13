@@ -92,6 +92,12 @@ hold every row's entries side by side), with no filters or transforms; anything 
 is skipped, and a null or empty map has no field in a rebuilt record. `Batch.AppendRow` rebuilds a `Record` from one row when a
 consumer wants both.
 
+Arrow lists and structs are read too. A list (`record.KindList`) keeps its elements in `Values`, with
+`EntryOffsets` saying which belong to each row, and a struct is a `KindMap` column with no `Keys` whose
+fields are in `Children`, one column each with a row per row of the struct. They can nest in each other.
+`Column.NestedValue` builds a row of either as a `Value`, allocating, and `AppendRow` does so too. A map
+inside a list or a struct, and a column Arrow dictionary-encodes, still return `ErrNotColumnar`.
+
 `streamio.WithColumns` names the top-level columns a consumer wants. Parquet and Arrow never read or
 decode the others, and a column the column path cannot read (a map of integers, say) no longer sends the
 file to `ConsumeFile` once it is left out. Other formats ignore the option and deliver every column.
