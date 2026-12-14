@@ -74,6 +74,8 @@ type ProfileConfig struct {
 type NDJSONConfig struct {
 	// ChunkSize is the reader's fixed work-queue chunk size, in bytes.
 	ChunkSize int
+	// ChunkSizeSet is true when the caller chose ChunkSize, which then is used as given.
+	ChunkSizeSet bool
 }
 
 // ParquetConfig holds settings specific to reading or writing Parquet.
@@ -190,7 +192,7 @@ func WithParallelWorkers(n int) Option {
 // WithChunkSize sets the NDJSON reader's fixed work-queue chunk size, in bytes. n<=0 falls back
 // to the default.
 func WithChunkSize(n int) Option {
-	return func(o *Config) { o.NDJSON.ChunkSize = n }
+	return func(o *Config) { o.NDJSON.ChunkSize, o.NDJSON.ChunkSizeSet = n, n > 0 }
 }
 
 // WithMaxOpenReaders caps simultaneously-open Parquet row-group readers. n<=0 falls back to the

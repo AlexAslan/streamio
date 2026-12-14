@@ -119,3 +119,30 @@ func TestNew_LoggerOption(t *testing.T) {
 type fakeLogger struct{}
 
 func (*fakeLogger) Printf(string, ...any) {}
+
+func TestConfig_ChunkSizeFor(t *testing.T) {
+	const mib = 1024 * 1024
+	sixteen := options.WithParallelWorkers(16)
+	tests := []struct {
+		name string
+		opts []options.Option
+		size int64
+		want int
+	}{
+		{"one worker keeps the default", nil, 39 * mib, 32 * mib},
+		{"a small file is split for 16 workers", []options.Option{sixteen}, 39 * mib, 1 * mib},
+		{"a mid-sized file gets four chunks each", []options.Option{options.WithParallelWorkers(4)}, 160 * mib, 10 * mib},
+		{"a large file keeps the default", []options.Option{sixteen}, 10 * 1024 * mib, 32 * mib},
+		{"a tiny file stays at the floor", []options.Option{sixteen}, 10, 1 * mib},
+		{"an explicit size is used as given", []options.Option{sixteen, options.WithChunkSize(8 * mib)}, 39 * mib, 8 * mib},
+		{"an explicit zero means the default rule", []options.Option{sixteen, options.WithChunkSize(0)}, 39 * mib, 1 * mib},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := options.New(tt.opts...)
+			if got := cfg.ChunkSizeFor(tt.size); got != tt.want {
+				t.Errorf("ChunkSizeFor(%d) = %d, want %d", tt.size, got, tt.want)
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	parquetgo "github.com/parquet-go/parquet-go"
@@ -324,4 +325,34 @@ func TestConsumeColumns_MapNullValues(t *testing.T) {
 		"id=2:0:3;",
 		"id=2:0:4;m={e=y,};",
 	}, got)
+}
+
+// TestConsumeFile_SmallNDJSONUsesEveryWorker checks a file shorter than the default chunk is still
+// split across the workers, with every row read once.
+func TestConsumeFile_SmallNDJSONUsesEveryWorker(t *testing.T) {
+	const rows, workers = 60_000, 4
+	var sb strings.Builder
+	for i := range rows {
+		fmt.Fprintf(&sb, `{"id":%d,"msg":"%s"}`+"\n", i, strings.Repeat("x", 80))
+	}
+	path := filepath.Join(t.TempDir(), "small.ndjson")
+	require.NoError(t, os.WriteFile(path, []byte(sb.String()), 0o600))
+	require.Less(t, sb.Len(), 32*1024*1024)
+
+	var consumers, seen atomic.Int64
+	_, err := streamio.ConsumeFile(context.Background(), path, func() (streamio.RecordConsumer, error) {
+		consumers.Add(1)
+		return countConsumer{&seen}, nil
+	}, streamio.WithParallelWorkers(workers))
+	require.NoError(t, err)
+
+	assert.Equal(t, int64(rows), seen.Load())
+	assert.Equal(t, int64(workers), consumers.Load())
+}
+
+type countConsumer struct{ n *atomic.Int64 }
+
+func (c countConsumer) Consume(recs []record.Record) error {
+	c.n.Add(int64(len(recs)))
+	return nil
 }

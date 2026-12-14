@@ -26,10 +26,6 @@ const defaultDelimiter = ','
 // explicit delimiter.
 const tsvDelimiter = '\t'
 
-// defaultChunkSize is used when cfg.NDJSON.ChunkSize is unset. csvio reuses NDJSON's chunk-size
-// setting rather than adding a separate one, since the two formats split files the same way.
-const defaultChunkSize = 32 * 1024 * 1024
-
 // delimiterFor resolves the rune a decoder or encoder should split or join fields on: whatever the
 // caller set explicitly, or the format's own default otherwise.
 func delimiterFor(cfg options.Config, format options.OutputFormat) rune {
@@ -64,18 +60,16 @@ type sharedState struct {
 // every decode worker shares.
 func openShared(cfg options.Config, src options.Source, format options.OutputFormat) (*sharedState, error) {
 	s := &sharedState{
-		f:              src.Reader,
-		name:           src.Name,
-		size:           src.Size,
-		delimiter:      delimiterFor(cfg, format),
-		hasHeader:      cfg.CSV.HasHeader,
-		readBufferSize: cfg.Run.ReadBufferSize,
-		batchSize:      cfg.Run.BatchSize,
-		chunkSize:      cfg.NDJSON.ChunkSize,
+		f:         src.Reader,
+		name:      src.Name,
+		size:      src.Size,
+		delimiter: delimiterFor(cfg, format),
+		hasHeader: cfg.CSV.HasHeader,
+		batchSize: cfg.Run.BatchSize,
+		chunkSize: cfg.ChunkSizeFor(src.Size),
 	}
-	if s.chunkSize <= 0 {
-		s.chunkSize = defaultChunkSize
-	}
+	// A buffer larger than a chunk is never filled, and every worker holds one.
+	s.readBufferSize = min(cfg.Run.ReadBufferSize, s.chunkSize)
 
 	if cfg.CSV.HasHeader {
 		header, headerEnd, headerErr := readHeaderLine(src.Reader, s.delimiter)

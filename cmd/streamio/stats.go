@@ -82,8 +82,8 @@ the attribute is marked with + in the table, its counts are estimates, and ~ mar
 may be off. Non-empty counts and percentages stay exact.
 
 Columns appear in first-seen order. With more than one worker (the default) and NDJSON whose keys differ from record
-to record, that order can vary between runs. A file under one chunk (32 MiB by default) is read by
-a single worker; lower --chunk-size to spread a smaller file across workers.`,
+to record, that order can vary between runs. Unless --chunk-size is set, a file is split into about four
+chunks per worker (1 MiB to 32 MiB each), so a small file still uses every worker.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			markWhereSet(cmd, &flags.where)
