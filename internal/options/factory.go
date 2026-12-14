@@ -11,8 +11,15 @@ const (
 	// defaultReadBufferSize is used when WithReadBufferSize isn't given.
 	defaultReadBufferSize = 32 * 1024 * 1024
 
-	// defaultChunkSize is used when WithChunkSize isn't given.
+	// defaultChunkSize is used when WithChunkSize isn't given, and caps the chunks ChunkSizeFor picks.
 	defaultChunkSize = 32 * 1024 * 1024
+
+	// minChunkSize is the smallest chunk ChunkSizeFor picks, so a chunk still amortizes its setup.
+	minChunkSize = 1024 * 1024
+
+	// chunksPerWorker is how many chunks ChunkSizeFor aims for per worker, so one slow chunk
+	// doesn't leave the other workers idle at the end.
+	chunksPerWorker = 4
 
 	// defaultWorkers is used when WithParallelWorkers isn't given.
 	defaultWorkers = 1
@@ -139,3 +146,19 @@ func (e *TooManyRowErrorsError) Error() string {
 }
 
 func (e *TooManyRowErrorsError) Unwrap() error { return ErrTooManyRowErrors }
+
+// ChunkSizeFor returns the chunk size to split a source of size bytes into. A size the caller set is used as
+// given. Otherwise it is the default for one worker, and with more workers it is made smaller, down to
+// 1 MiB, so a file shorter than the default chunk still gives every worker several chunks.
+func (c Config) ChunkSizeFor(size int64) int {
+	if c.NDJSON.ChunkSizeSet {
+		return c.NDJSON.ChunkSize
+	}
+
+	chunk := int64(defaultChunkSize)
+	if c.Run.Workers > 1 {
+		perChunk := size / int64(c.Run.Workers*chunksPerWorker)
+		chunk = min(chunk, max(perChunk, minChunkSize))
+	}
+	return int(chunk)
+}

@@ -26,12 +26,14 @@ func openShared(cfg options.Config, src options.Source) *sharedState {
 		cfg.Logger.Printf("ndjson file %s, size: %d bytes", src.Name, src.Size)
 	}
 
+	chunkSize := cfg.ChunkSizeFor(src.Size)
 	return &sharedState{
-		f:              src.Reader,
-		name:           src.Name,
-		size:           src.Size,
-		readBufferSize: cfg.Run.ReadBufferSize,
+		f:    src.Reader,
+		name: src.Name,
+		size: src.Size,
+		// A buffer larger than a chunk is never filled, and every worker holds one.
+		readBufferSize: min(cfg.Run.ReadBufferSize, chunkSize),
 		batchSize:      cfg.Run.BatchSize,
-		chunkSize:      cfg.NDJSON.ChunkSize,
+		chunkSize:      chunkSize,
 	}
 }

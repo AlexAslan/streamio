@@ -424,8 +424,8 @@ top values of country:
   DE  250  25.0%
 ```
 
-A file smaller than one chunk (32 MiB by default) is read by a single worker whatever `--workers`
-says; lower `--chunk-size` to spread a smaller file across workers. `stats` uses one worker per CPU by
+Unless you set `--chunk-size`, a file is split into about four chunks per worker (between 1 MiB and
+32 MiB each), so even a small file keeps every worker busy. `stats` uses one worker per CPU by
 default, since a profile has no row order to keep; pass `--workers 1` to read serially.
 
 On a large file, `--progress` shows the share read, the row rate and the time left on stderr (the
