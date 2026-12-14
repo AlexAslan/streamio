@@ -22,7 +22,9 @@ const (
 	backoffShiftMax = 10
 	// tailsPerWorker is how many stream tails are remembered for each worker.
 	tailsPerWorker = 2
-	halfDivisor    = 2
+	// runBlocks is how many blocks a stream must read in a row before read-ahead follows it.
+	runBlocks   = 2
+	halfDivisor = 2
 )
 
 var errStalled = errors.New("rangeio: no data received before the stall timeout")
@@ -58,6 +60,12 @@ type Stats struct {
 	CacheHits int64
 }
 
+// stream is a run of sequential reads: where it will continue, and how many bytes it has read so far.
+type stream struct {
+	end int64
+	run int64
+}
+
 // block is one fixed-size slice of the object, fetched once and shared by every reader that needs it.
 type block struct {
 	// done is closed when the fetch ends; err and data are only read after that.
@@ -81,7 +89,7 @@ type ReaderAt struct {
 	blocks    map[int64]*block
 	lru       *list.List
 	info      Info
-	tails     []int64
+	tails     []stream
 	cfg       config
 	wg        sync.WaitGroup
 	fetched   atomic.Int64
@@ -281,7 +289,9 @@ func (r *ReaderAt) startLocked(idx int64) *block {
 }
 
 // noteStream records that a read covered [off, end) and reports whether it continued a stream that
-// an earlier read left off at, which is what a sequential decoder looks like among many workers.
+// has now read at least two blocks' worth in a row. Streams are told apart by where they left off, so
+// interleaved workers are each recognised, and the two-block threshold keeps short sequential runs,
+// such as one Parquet column chunk among skipped ones, from dragging in blocks nobody reads.
 func (r *ReaderAt) noteStream(off, end int64) bool {
 	if r.cfg.readAhead == 0 {
 		return false
@@ -290,16 +300,18 @@ func (r *ReaderAt) noteStream(off, end int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	for i, tail := range r.tails {
-		if tail == off {
-			r.tails[i] = end
-			return true
+	for i := range r.tails {
+		if r.tails[i].end == off {
+			r.tails[i].end = end
+			r.tails[i].run += end - off
+			return r.tails[i].run >= runBlocks*r.blockSize
 		}
 	}
+	t := stream{end: end, run: end - off}
 	if limit := max(tailsPerWorker*r.cfg.workers, 1); len(r.tails) < limit {
-		r.tails = append(r.tails, end)
+		r.tails = append(r.tails, t)
 	} else {
-		r.tails[r.tailNext] = end
+		r.tails[r.tailNext] = t
 		r.tailNext = (r.tailNext + 1) % limit
 	}
 	return false

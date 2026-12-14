@@ -19,8 +19,11 @@ const (
 	// DefaultRetryBudget is how many retries one ReaderAt may spend in total.
 	DefaultRetryBudget = 100
 
-	minCacheBlocks       = 8
-	cacheBlocksPerWorker = 2
+	minCacheBlocks = 8
+	// cacheBytesPerWorker is how much cache each worker gets by default. Measured on a 1.5 GB Parquet
+	// file, a cache below about 32 MiB per worker thrashes (up to 50 times the file is fetched), and
+	// above it every block is fetched once; see docs/remote.md.
+	cacheBytesPerWorker = 32 << 20
 )
 
 // errNotPositive is wrapped by every option that needs a value above zero.
@@ -52,12 +55,12 @@ func defaultConfig() config {
 }
 
 // maxBlocks returns how many blocks the cache may hold before it evicts: the explicit setting, or
-// cacheBlocksPerWorker per worker and never fewer than minCacheBlocks.
+// cacheBytesPerWorker per worker divided by the block size, never fewer than minCacheBlocks.
 func (c config) maxBlocks() int {
 	if c.cacheBlocks > 0 {
 		return c.cacheBlocks
 	}
-	return max(minCacheBlocks, cacheBlocksPerWorker*c.workers)
+	return max(minCacheBlocks, int(int64(c.workers)*cacheBytesPerWorker/int64(c.blockSize)))
 }
 
 // WithBlockSize sets the size in bytes of the blocks fetched from the object.
@@ -71,7 +74,7 @@ func WithBlockSize(n int) Option {
 	}
 }
 
-// WithCacheBlocks sets how many blocks the cache holds, overriding the size derived from WithWorkers.
+// WithCacheBlocks sets how many blocks the cache holds, overriding the default of 32 MiB per worker.
 func WithCacheBlocks(n int) Option {
 	return func(c *config) error {
 		if n <= 0 {
