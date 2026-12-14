@@ -75,6 +75,10 @@ type block struct {
 	buf  *[]byte
 	data []byte
 	idx  int64
+	// finished and discard are guarded by ReaderAt.mu: finished is set once the fetch has ended, and
+	// discard asks fetch to free the buffer because a reader let go of the block while it was in flight.
+	finished bool
+	discard  bool
 	// pins counts the reads using the block; a pinned block is never evicted. Guarded by ReaderAt.mu.
 	pins int
 }
@@ -284,7 +288,8 @@ func (r *ReaderAt) startLocked(idx int64) *block {
 	r.used += length
 	r.evictLocked()
 
-	r.wg.Go(func() { r.fetch(blk) })
+	dst := blk.data
+	r.wg.Go(func() { r.fetch(blk, dst) })
 	return blk
 }
 
@@ -389,38 +394,47 @@ func (r *ReaderAt) evictLocked() {
 	}
 }
 
-// freeLocked returns the block's buffer to the pool.
+// freeLocked returns the block's buffer to the pool, or marks it to be returned by fetch if the
+// fetch is still writing into it: a buffer is never reused while a request may still fill it.
 func (r *ReaderAt) freeLocked(blk *block) {
+	if !blk.finished {
+		blk.discard = true
+		return
+	}
 	if blk.buf != nil {
 		r.pool.Put(blk.buf)
 		blk.buf, blk.data = nil, nil
 	}
 }
 
-// fetch reads the block's bytes from the object and wakes everything waiting for it.
-func (r *ReaderAt) fetch(blk *block) {
-	err := r.fetchInto(blk)
+// fetch reads the block's bytes into dst and wakes everything waiting for it.
+func (r *ReaderAt) fetch(blk *block, dst []byte) {
+	err := r.fetchInto(blk.idx, dst)
 
 	r.mu.Lock()
+	blk.finished = true
 	if err != nil {
 		blk.err = err
 		// A failed block is not cached, so the next read asks for it again.
 		if r.blocks[blk.idx] == blk {
 			delete(r.blocks, blk.idx)
-			r.used -= int64(len(blk.data))
+			r.used -= int64(len(dst))
 		}
+	}
+	if blk.discard {
+		r.freeLocked(blk)
 	}
 	r.mu.Unlock()
 	close(blk.done)
 }
 
-// fetchInto fills blk.data with a range request, retrying transient failures.
-func (r *ReaderAt) fetchInto(blk *block) error {
-	off, length := blk.idx*r.blockSize, int64(len(blk.data))
+// fetchInto fills dst with block idx using range requests, retrying transient failures.
+func (r *ReaderAt) fetchInto(idx int64, dst []byte) error {
+	off, length := idx*r.blockSize, int64(len(dst))
 
 	var err error
 	for attempt := 0; ; attempt++ {
-		if err = r.attempt(blk.data, off, length); err == nil {
+		if err = r.attempt(dst, off, length); err == nil {
 			return nil
 		}
 		if r.ctx.Err() != nil {
