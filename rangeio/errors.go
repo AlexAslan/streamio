@@ -3,6 +3,7 @@ package rangeio
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ErrNotFound is returned when the object does not exist.
@@ -22,12 +23,14 @@ var ErrClosed = errors.New("rangeio: reader closed")
 
 // RequestError describes a failed range request without exposing the URL it was sent to.
 type RequestError struct {
-	Err    error
-	Op     string
-	Name   string
-	Off    int64
-	Len    int64
-	Status int
+	Err  error
+	Op   string
+	Name string
+	Off  int64
+	Len  int64
+	// RetryAfter is the delay the server asked for, zero if it did not ask.
+	RetryAfter time.Duration
+	Status     int
 }
 
 // Error describes the failed request by operation, display name and range.

@@ -18,19 +18,17 @@ var errFake = errors.New("fake store failure")
 
 // fakeObject is an in-memory RangeReader that can be told to wait, fail or cut a body short.
 type fakeObject struct {
-	// gate, when set, holds every request until it is closed or the request's context ends.
-	gate chan struct{}
-	data []byte
-	// ranges records every (offset, length) asked for.
-	ranges [][2]int64
-	mu     sync.Mutex
-
-	// failures and truncations are how many of the next requests fail or return half a body.
+	failErr     error
+	gate        chan struct{}
+	data        []byte
+	ranges      [][2]int64
 	failures    atomic.Int64
 	truncations atomic.Int64
 	requests    atomic.Int64
-	// violations counts requests outside the object, which a correct reader never makes.
-	violations atomic.Int64
+	hangs       atomic.Int64
+	hangBodies  atomic.Int64
+	violations  atomic.Int64
+	mu          sync.Mutex
 }
 
 func newFake(data []byte) *fakeObject { return &fakeObject{data: data} }
@@ -52,10 +50,20 @@ func (f *fakeObject) ReadRange(ctx context.Context, off, length int64) (io.ReadC
 			return nil, ctx.Err()
 		}
 	}
+	if f.hangs.Add(-1) >= 0 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if f.failures.Add(-1) >= 0 {
+		if f.failErr != nil {
+			return nil, f.failErr
+		}
 		return nil, errFake
 	}
 	body := f.data[off : off+length]
+	if f.hangBodies.Add(-1) >= 0 {
+		return &hangingBody{ctx: ctx, head: body[:len(body)/2]}, nil
+	}
 	if f.truncations.Add(-1) >= 0 {
 		body = body[:len(body)/2]
 	}
@@ -87,3 +95,21 @@ func openFake(t *testing.T, f *fakeObject, opts ...rangeio.Option) *rangeio.Read
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	return r
 }
+
+// hangingBody delivers head, then blocks until its context ends.
+type hangingBody struct {
+	ctx  context.Context //nolint:containedctx // a test double that must block on its request's context
+	head []byte
+}
+
+func (b *hangingBody) Read(p []byte) (int, error) {
+	if len(b.head) > 0 {
+		n := copy(p, b.head)
+		b.head = b.head[n:]
+		return n, nil
+	}
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func (b *hangingBody) Close() error { return nil }

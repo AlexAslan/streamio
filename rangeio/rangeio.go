@@ -7,9 +7,25 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
+	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 )
+
+const (
+	backoffBase   = 100 * time.Millisecond
+	backoffMax    = 5 * time.Second
+	retryAfterMax = 30 * time.Second
+	// backoffShiftMax stops the exponential shift growing past backoffMax, and also keeps it from overflowing.
+	backoffShiftMax = 10
+	// tailsPerWorker is how many stream tails are remembered for each worker.
+	tailsPerWorker = 2
+	halfDivisor    = 2
+)
+
+var errStalled = errors.New("rangeio: no data received before the stall timeout")
 
 var (
 	errNilReader      = errors.New("rangeio: nil RangeReader")
@@ -57,21 +73,23 @@ type block struct {
 
 // ReaderAt reads an object through a block cache and is safe for concurrent use.
 type ReaderAt struct {
-	rr     RangeReader
-	cancel context.CancelCauseFunc
+	pool sync.Pool
+	rr   RangeReader
 	// ctx is kept because io.ReaderAt's ReadAt has no context parameter; Close cancels it.
-	ctx    context.Context //nolint:containedctx // see the comment above
-	blocks map[int64]*block
-	lru    *list.List
-	pool   sync.Pool
-	info   Info
-	cfg    config
-
+	ctx       context.Context //nolint:containedctx // see the comment above
+	cancel    context.CancelCauseFunc
+	blocks    map[int64]*block
+	lru       *list.List
+	info      Info
+	tails     []int64
+	cfg       config
 	wg        sync.WaitGroup
-	requests  atomic.Int64
 	fetched   atomic.Int64
 	cacheHits atomic.Int64
-
+	retries   atomic.Int64
+	requests  atomic.Int64
+	tailNext  int
+	prefetch  int
 	blockSize int64
 	maxBytes  int64
 	used      int64
@@ -170,6 +188,10 @@ func (r *ReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		r.release(blk)
 	}
 
+	if err == nil && r.noteStream(off, end) {
+		r.readAhead(last + 1)
+	}
+
 	if err != nil {
 		return n, err
 	}
@@ -187,6 +209,7 @@ func (r *ReaderAt) Stats() Stats {
 	return Stats{
 		Requests:  r.requests.Load(),
 		Bytes:     r.fetched.Load(),
+		Retries:   r.retries.Load(),
 		CacheHits: r.cacheHits.Load(),
 	}
 }
@@ -223,17 +246,29 @@ func (r *ReaderAt) acquire(idx int64) *block {
 		close(failed.done)
 		return failed
 	}
-
-	if blk, ok := r.blocks[idx]; ok {
-		if blk.elem != nil {
-			r.lru.Remove(blk.elem)
-			blk.elem = nil
-		}
-		blk.pins++
+	if blk := r.pinExistingLocked(idx); blk != nil {
 		r.cacheHits.Add(1)
 		return blk
 	}
+	return r.startLocked(idx)
+}
 
+// pinExistingLocked pins the cached or in-flight block idx, or returns nil if there is none.
+func (r *ReaderAt) pinExistingLocked(idx int64) *block {
+	blk, ok := r.blocks[idx]
+	if !ok {
+		return nil
+	}
+	if blk.elem != nil {
+		r.lru.Remove(blk.elem)
+		blk.elem = nil
+	}
+	blk.pins++
+	return blk
+}
+
+// startLocked adds block idx to the cache, pinned once, and starts fetching it.
+func (r *ReaderAt) startLocked(idx int64) *block {
 	length := min(r.blockSize, r.info.Size-idx*r.blockSize)
 	buf, _ := r.pool.Get().(*[]byte)
 	blk := &block{idx: idx, pins: 1, done: make(chan struct{}), buf: buf, data: (*buf)[:length]}
@@ -243,6 +278,57 @@ func (r *ReaderAt) acquire(idx int64) *block {
 
 	r.wg.Go(func() { r.fetch(blk) })
 	return blk
+}
+
+// noteStream records that a read covered [off, end) and reports whether it continued a stream that
+// an earlier read left off at, which is what a sequential decoder looks like among many workers.
+func (r *ReaderAt) noteStream(off, end int64) bool {
+	if r.cfg.readAhead == 0 {
+		return false
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for i, tail := range r.tails {
+		if tail == off {
+			r.tails[i] = end
+			return true
+		}
+	}
+	if limit := max(tailsPerWorker*r.cfg.workers, 1); len(r.tails) < limit {
+		r.tails = append(r.tails, end)
+	} else {
+		r.tails[r.tailNext] = end
+		r.tailNext = (r.tailNext + 1) % limit
+	}
+	return false
+}
+
+// readAhead fetches up to cfg.readAhead blocks starting at block first, in the background, without
+// waiting for them. Prefetches have their own cap, so they cannot crowd out blocks readers need.
+func (r *ReaderAt) readAhead(first int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	limit := max(r.cfg.workers, r.cfg.readAhead)
+	for idx := first; idx < first+int64(r.cfg.readAhead) && idx*r.blockSize < r.info.Size; idx++ {
+		if r.closed || r.prefetch >= limit {
+			return
+		}
+		if _, cached := r.blocks[idx]; cached {
+			continue
+		}
+		r.prefetch++
+		blk := r.startLocked(idx)
+		r.wg.Go(func() {
+			<-blk.done
+			r.mu.Lock()
+			r.prefetch--
+			r.mu.Unlock()
+			r.release(blk)
+		})
+	}
 }
 
 // wait blocks until blk has been fetched or the reader is closed.
@@ -316,36 +402,137 @@ func (r *ReaderAt) fetch(blk *block) {
 	close(blk.done)
 }
 
-// fetchInto fills blk.data with one range request and checks that the whole range arrived.
+// fetchInto fills blk.data with a range request, retrying transient failures.
 func (r *ReaderAt) fetchInto(blk *block) error {
 	off, length := blk.idx*r.blockSize, int64(len(blk.data))
-	fail := func(err error) error {
-		var reqErr *RequestError
-		if errors.As(err, &reqErr) {
-			return err
+
+	var err error
+	for attempt := 0; ; attempt++ {
+		if err = r.attempt(blk.data, off, length); err == nil {
+			return nil
 		}
-		// A fetch cut short because the reader was closed or its context ended reports why.
 		if r.ctx.Err() != nil {
+			// A fetch cut short because the reader was closed or its context ended reports why.
 			err = context.Cause(r.ctx)
+			break
 		}
-		return &RequestError{Op: "read", Name: r.info.Name, Off: off, Len: length, Err: err}
+		if attempt >= r.cfg.maxRetries || !retryable(err) || !r.spendRetry() {
+			break
+		}
+		if sleepErr := r.sleep(backoff(attempt, err)); sleepErr != nil {
+			err = sleepErr
+			break
+		}
 	}
 
+	var reqErr *RequestError
+	if errors.As(err, &reqErr) {
+		return err
+	}
+	return &RequestError{Op: "read", Name: r.info.Name, Off: off, Len: length, Err: err}
+}
+
+// attempt makes one range request and reads the whole body into dst. It gives up when no byte
+// arrives for the stall timeout, which suits a large block on a slow link better than a fixed deadline.
+func (r *ReaderAt) attempt(dst []byte, off, length int64) error {
+	ctx, cancel := context.WithCancel(r.ctx)
+	defer cancel()
+
+	var stalled atomic.Bool
+	timer := time.AfterFunc(r.cfg.stallTimeout, func() {
+		stalled.Store(true)
+		cancel()
+	})
+	defer timer.Stop()
+
 	r.requests.Add(1)
-	body, err := r.rr.ReadRange(r.ctx, off, length)
+	body, err := r.rr.ReadRange(ctx, off, length)
 	if err != nil {
-		return fail(err)
+		if stalled.Load() {
+			return errStalled
+		}
+		return err
 	}
 	defer body.Close()
 
-	n, err := io.ReadFull(body, blk.data)
+	n, err := io.ReadFull(&progressReader{r: body, onRead: func() { timer.Reset(r.cfg.stallTimeout) }}, dst)
 	r.fetched.Add(int64(n))
-	if err != nil {
+	switch {
+	case err == nil:
+		return nil
+	case stalled.Load():
+		return errStalled
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		// A short body is an error, never io.EOF: the decoders would take it for the end of the object.
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			err = fmt.Errorf("short body (%d of %d bytes): %w", n, length, io.ErrUnexpectedEOF)
-		}
-		return fail(err)
+		return fmt.Errorf("short body (%d of %d bytes): %w", n, length, io.ErrUnexpectedEOF)
+	default:
+		return err
 	}
-	return nil
+}
+
+// spendRetry takes one retry from the reader's budget, reporting false when it is used up.
+func (r *ReaderAt) spendRetry() bool {
+	if r.retries.Add(1) > int64(r.cfg.retryBudget) {
+		r.retries.Add(-1)
+		return false
+	}
+	return true
+}
+
+// sleep waits d, or returns early with the reason if the reader is closed or its context ends.
+func (r *ReaderAt) sleep(d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-t.C:
+		return nil
+	case <-r.ctx.Done():
+		return context.Cause(r.ctx)
+	}
+}
+
+// progressReader calls onRead whenever a read returns data.
+type progressReader struct {
+	r      io.Reader
+	onRead func()
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.onRead()
+	}
+	return n, err //nolint:wrapcheck // a pass-through reader must return the underlying error unchanged
+}
+
+// retryable reports whether a failed request is worth repeating: transport errors, short bodies,
+// stalls, and the statuses 408, 429 and 5xx, but never a missing, forbidden or replaced object.
+func retryable(err error) bool {
+	switch {
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrPermission), errors.Is(err, ErrVersionChanged),
+		errors.Is(err, ErrRangeUnsupported), errors.Is(err, errBadContentRange):
+		return false
+	case errors.Is(err, context.Canceled):
+		return false
+	}
+	var reqErr *RequestError
+	if errors.As(err, &reqErr) && reqErr.Status != 0 {
+		return reqErr.Status == http.StatusRequestTimeout || reqErr.Status == http.StatusTooManyRequests ||
+			reqErr.Status >= http.StatusInternalServerError
+	}
+	return true
+}
+
+// backoff returns how long to wait before retry number attempt+1: exponential, jittered, and at
+// least as long as the server's Retry-After.
+func backoff(attempt int, err error) time.Duration {
+	d := min(backoffBase<<min(attempt, backoffShiftMax), backoffMax)
+	half := d / halfDivisor
+	d = half + rand.N(half+1) //nolint:gosec // jitter, not security
+	var reqErr *RequestError
+	if errors.As(err, &reqErr) && reqErr.RetryAfter > d {
+		d = min(reqErr.RetryAfter, retryAfterMax)
+	}
+	return d
 }

@@ -16,6 +16,8 @@ const (
 	DefaultMaxRetries = 3
 	// DefaultReadAhead is how many blocks are prefetched after a sequential read.
 	DefaultReadAhead = 2
+	// DefaultRetryBudget is how many retries one ReaderAt may spend in total.
+	DefaultRetryBudget = 100
 
 	minCacheBlocks       = 8
 	cacheBlocksPerWorker = 2
@@ -33,6 +35,7 @@ type config struct {
 	workers      int
 	readAhead    int
 	maxRetries   int
+	retryBudget  int
 	memoryLimit  int64
 	stallTimeout time.Duration
 }
@@ -43,6 +46,7 @@ func defaultConfig() config {
 		workers:      runtime.GOMAXPROCS(0),
 		readAhead:    DefaultReadAhead,
 		maxRetries:   DefaultMaxRetries,
+		retryBudget:  DefaultRetryBudget,
 		stallTimeout: DefaultStallTimeout,
 	}
 }
@@ -129,6 +133,18 @@ func WithMaxRetries(n int) Option {
 			return fmt.Errorf("rangeio: max retries %w", errNotNegative)
 		}
 		c.maxRetries = n
+		return nil
+	}
+}
+
+// WithRetryBudget caps the retries a ReaderAt may spend over its whole life, so a failing store is
+// given up on instead of retried for every block; zero turns retries off.
+func WithRetryBudget(n int) Option {
+	return func(c *config) error {
+		if n < 0 {
+			return fmt.Errorf("rangeio: retry budget %w", errNotNegative)
+		}
+		c.retryBudget = n
 		return nil
 	}
 }

@@ -316,7 +316,7 @@ func TestReaderAt_FetchErrorIsNotCached(t *testing.T) {
 
 	f := newFake(testData(300))
 	f.failures.Store(1)
-	r := openFake(t, f, rangeio.WithBlockSize(100))
+	r := openFake(t, f, rangeio.WithBlockSize(100), rangeio.WithMaxRetries(0))
 
 	buf := make([]byte, 50)
 	_, err := r.ReadAt(buf, 0)
@@ -339,7 +339,7 @@ func TestReaderAt_TruncatedBodyIsAnErrorNotEOF(t *testing.T) {
 
 	f := newFake(testData(300))
 	f.truncations.Store(1)
-	r := openFake(t, f, rangeio.WithBlockSize(100))
+	r := openFake(t, f, rangeio.WithBlockSize(100), rangeio.WithMaxRetries(0))
 
 	buf := make([]byte, 50)
 	n, err := r.ReadAt(buf, 0)
