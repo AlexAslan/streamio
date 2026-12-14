@@ -15,6 +15,8 @@ non-trivial changes — it documents *why* the code is shaped the way it is, not
 - `internal/jsonio` — NDJSON decode/encode, raw source.
 - `internal/parquetio` — Parquet decode/encode, raw source, row-group extraction.
 - `internal/csvio` — CSV and TSV decode/encode, raw source (one package, delimiter-parameterized).
+- `rangeio` — range-coalescing, caching `io.ReaderAt` for objects fetched by byte range (experimental; no
+  cloud dependencies, does not import the root package).
 - `record` — canonical format-neutral row type (`Record`, `Field`, `Value`) and its column-wise sibling
   (`Batch`, `Column`); public (experimental) so custom pipeline stages and consumers can use them.
 - `internal/formatio` — the generic cross-format seam (`RecordDecoder`/`RecordEncoder` interfaces).

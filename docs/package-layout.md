@@ -16,6 +16,7 @@ streamio/
     │   └── transform.go   PathTransformRule, RenamePath/DropPath, NewPathTransformer
     ├── formatio/          RawSource, RecordDecoder, RecordEncoder, DecodeStats — what a format supplies
     ├── record/            Record, Field, Value, Kind, Semantic — the canonical cross-format row
+    ├── rangeio/           ReaderAt over byte-range fetches: block cache, read-ahead, retries (see remote.md)
     ├── pool/
     │   ├── pool.go        RunRaw + the decode/dispatch worker pool skeleton both routes share
     │   └── records.go     RunRecords: the generic decode→encode path over that same skeleton

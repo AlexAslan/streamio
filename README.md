@@ -97,6 +97,7 @@ See [Configuration](docs/configuration.md) for the full `streamio.Option` refere
 - [`record`/`formatio`](docs/record.md) — the generic cross-format seam every format package implements.
 - [Configuration](docs/configuration.md) — `streamio.Option` reference and non-file-path input.
 - [Benchmarks](docs/benchmarks.md) — measured throughput and memory across every format pair.
+- [Remote objects](docs/remote.md) — `rangeio`, an `io.ReaderAt` over byte-range fetches (experimental).
 - [Package layout](docs/package-layout.md) — where everything lives.
 
 ## Contributing
