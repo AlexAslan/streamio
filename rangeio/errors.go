@@ -17,6 +17,9 @@ var ErrVersionChanged = errors.New("rangeio: object changed while reading")
 // ErrRangeUnsupported is returned when the server does not honour byte-range requests.
 var ErrRangeUnsupported = errors.New("rangeio: server does not support range requests")
 
+// ErrClosed is returned when a ReaderAt is read after Close.
+var ErrClosed = errors.New("rangeio: reader closed")
+
 // RequestError describes a failed range request without exposing the URL it was sent to.
 type RequestError struct {
 	Err    error

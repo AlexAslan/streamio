@@ -16,6 +16,9 @@ const (
 	DefaultMaxRetries = 3
 	// DefaultReadAhead is how many blocks are prefetched after a sequential read.
 	DefaultReadAhead = 2
+
+	minCacheBlocks       = 8
+	cacheBlocksPerWorker = 2
 )
 
 // errNotPositive is wrapped by every option that needs a value above zero.
@@ -42,6 +45,15 @@ func defaultConfig() config {
 		maxRetries:   DefaultMaxRetries,
 		stallTimeout: DefaultStallTimeout,
 	}
+}
+
+// maxBlocks returns how many blocks the cache may hold before it evicts: the explicit setting, or
+// cacheBlocksPerWorker per worker and never fewer than minCacheBlocks.
+func (c config) maxBlocks() int {
+	if c.cacheBlocks > 0 {
+		return c.cacheBlocks
+	}
+	return max(minCacheBlocks, cacheBlocksPerWorker*c.workers)
 }
 
 // WithBlockSize sets the size in bytes of the blocks fetched from the object.
