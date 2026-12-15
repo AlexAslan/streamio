@@ -207,3 +207,66 @@ func TestObjectFlagsAreRefusedForALocalPath(t *testing.T) {
 		t.Errorf("a local path with no object flags: %v", err)
 	}
 }
+
+// keyedServer serves body only to requests that carry X-Api-Key: want.
+func keyedServer(t *testing.T, body, want string) *httptest.Server {
+	t.Helper()
+	inner := objectServer(t, body)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != want {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestRunConvert_HeaderFromTheEnvironment(t *testing.T) {
+	const key = "k3y-value"
+	t.Setenv("STREAMIO_TEST_KEY", key)
+	srv := keyedServer(t, ndjsonBody(12), key)
+	out := filepath.Join(t.TempDir(), "out.json")
+
+	err := runConvert(context.Background(), convertFlags{
+		in: srv.URL + "/logs.ndjson", out: out,
+		remote: remoteFlags{allowInsecure: true, headerEnv: []string{"X-Api-Key=STREAMIO_TEST_KEY"}},
+	}, "json")
+	if err != nil {
+		t.Fatalf("runConvert: %v", err)
+	}
+	if got := countNDJSONLines(t, out); got != 12 {
+		t.Errorf("output has %d lines, want 12", got)
+	}
+
+	err = runConvert(context.Background(), convertFlags{
+		in: srv.URL + "/logs.ndjson", out: out, remote: remoteFlags{allowInsecure: true},
+	}, "json")
+	if err == nil {
+		t.Error("expected the server to refuse a request with no key")
+	}
+}
+
+func TestRunConvert_HeaderEnvProblems(t *testing.T) {
+	t.Setenv("STREAMIO_TEST_KEY", "k3y-value")
+	for name, pair := range map[string]string{
+		"no equals sign":      "X-Api-Key",
+		"unset variable":      "X-Api-Key=STREAMIO_TEST_UNSET_VAR",
+		"reserved header":     "Range=STREAMIO_TEST_KEY",
+		"empty variable name": "X-Api-Key=",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := runConvert(context.Background(), convertFlags{
+				in: "https://host/f.ndjson", out: filepath.Join(t.TempDir(), "o.json"),
+				remote: remoteFlags{headerEnv: []string{pair}},
+			}, "json")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if strings.Contains(err.Error(), "k3y-value") {
+				t.Errorf("error shows the header value: %v", err)
+			}
+		})
+	}
+}
