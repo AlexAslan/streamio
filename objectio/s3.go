@@ -38,16 +38,13 @@ type s3Object struct {
 
 // newS3Client builds a client from the SDK's default credential chain. The SDK's own retries are off
 // because rangeio retries, and counting both would multiply the attempts.
-func newS3Client(ctx context.Context, cfg config) (*s3.Client, error) {
+func newS3Client(ctx context.Context, cfg config) (*s3.Client, func(), error) {
 	if strings.HasPrefix(strings.ToLower(cfg.endpoint), "http://") && !cfg.allowInsecure {
-		return nil, ErrInsecure
+		return nil, nil, ErrInsecure
 	}
 
-	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
-		tr.TLSClientConfig = cfg.tls
-		tr.MaxIdleConnsPerHost = max(minIdleConns, connsPerWorker*cfg.workers)
-		tr.DisableCompression = true
-	})
+	tr := newTransport(cfg)
+	httpClient := &http.Client{Transport: tr}
 	loadOpts := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithHTTPClient(httpClient),
 		awsconfig.WithRetryer(func() aws.Retryer { return aws.NopRetryer{} }),
@@ -57,7 +54,7 @@ func newS3Client(ctx context.Context, cfg config) (*s3.Client, error) {
 	}
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOpts...)
 	if err != nil {
-		return nil, fmt.Errorf("objectio: load AWS config: %w", err)
+		return nil, nil, fmt.Errorf("objectio: load AWS config: %w", err)
 	}
 
 	return s3.NewFromConfig(awsCfg, func(o *s3.Options) {
@@ -65,7 +62,7 @@ func newS3Client(ctx context.Context, cfg config) (*s3.Client, error) {
 		if cfg.endpoint != "" {
 			o.BaseEndpoint = aws.String(cfg.endpoint)
 		}
-	}), nil
+	}), tr.CloseIdleConnections, nil
 }
 
 func openS3(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
@@ -73,11 +70,17 @@ func openS3(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
 	if bucket == "" || key == "" {
 		return nil, errInvalidURL
 	}
-	client, err := newS3Client(ctx, cfg)
+	client, closeIdle, err := newS3Client(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return openS3With(ctx, client, bucket, key, cfg)
+	obj, err := openS3With(ctx, client, bucket, key, cfg)
+	if err != nil {
+		closeIdle()
+		return nil, err
+	}
+	obj.closeIdle = closeIdle
+	return obj, nil
 }
 
 func openS3With(ctx context.Context, api s3API, bucket, key string, cfg config) (*Object, error) {

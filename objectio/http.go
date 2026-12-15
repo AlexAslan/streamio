@@ -66,7 +66,7 @@ func openHTTP(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
 		tr.CloseIdleConnections()
 		return nil, fmt.Errorf("objectio: %w", err)
 	}
-	return &Object{ReaderAt: ra, transport: tr, info: info}, nil
+	return &Object{ReaderAt: ra, closeIdle: tr.CloseIdleConnections, info: info}, nil
 }
 
 // newTransport builds a transport with TLS verification on, timeouts set, content decoding off (it would

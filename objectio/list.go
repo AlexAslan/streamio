@@ -92,10 +92,11 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 		if bucket == "" {
 			return nil, errInvalidURL
 		}
-		client, clientErr := newS3Client(ctx, cfg)
+		client, closeIdle, clientErr := newS3Client(ctx, cfg)
 		if clientErr != nil {
 			return nil, clientErr
 		}
+		defer closeIdle()
 		return matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys)
 	case "https", schemeHTTP:
 		return nil, fmt.Errorf("%w %q", ErrListUnsupported, scheme)

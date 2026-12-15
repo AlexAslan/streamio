@@ -185,7 +185,7 @@ func TestNewS3Client_RefusesPlainHTTPEndpoint(t *testing.T) {
 	t.Parallel()
 	cfg, err := newConfig([]Option{WithEndpoint("http://localhost:4566")})
 	require.NoError(t, err)
-	_, err = newS3Client(t.Context(), cfg)
+	_, _, err = newS3Client(t.Context(), cfg)
 	require.ErrorIs(t, err, ErrInsecure)
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 
@@ -25,7 +24,7 @@ var (
 type Object struct {
 	*rangeio.ReaderAt
 
-	transport *http.Transport
+	closeIdle func()
 	info      rangeio.Info
 }
 
@@ -66,8 +65,8 @@ func (o *Object) Source() streamio.Source {
 // Close stops any read in flight and releases the connections.
 func (o *Object) Close() error {
 	err := o.ReaderAt.Close()
-	if o.transport != nil {
-		o.transport.CloseIdleConnections()
+	if o.closeIdle != nil {
+		o.closeIdle()
 	}
 	return err //nolint:wrapcheck // rangeio's error is already specific
 }

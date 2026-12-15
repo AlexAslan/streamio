@@ -15,7 +15,7 @@ GIT_REMOTE ?= $(shell git remote | grep -x upstream || git remote | grep -x orig
 BASE_BRANCH ?= $(shell git remote show $(GIT_REMOTE) 2>/dev/null | sed -n '/HEAD branch/s/.*: //p')
 BASE_REF ?= $(if $(BASE_BRANCH),$(GIT_REMOTE)/$(BASE_BRANCH),upstream/main)
 
-.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace objectio-test objectio-lint objectio-licenses-check
+.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace objectio-test objectio-integration objectio-lint objectio-licenses-check
 
 help:
 	@echo "Available commands:"
@@ -57,6 +57,9 @@ workspace: ## Create go.work linking the core and ./objectio, unless one exists.
 
 objectio-test: workspace ## Run the objectio module's unit tests.
 	cd objectio && go test -v ./... -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
+
+objectio-integration: workspace ## Run objectio against emulators; set FLOCI_S3_ENDPOINT (docker run -p 4566:4566 floci/floci).
+	cd objectio && go test -tags=integration -race -count=1 ./... -timeout $(DEFAULT_TESTS_TIMEOUT)
 
 objectio-lint: workspace ## Run linters on the objectio module.
 	cd objectio && $(GOPATH_BIN)/golangci-lint run -v
