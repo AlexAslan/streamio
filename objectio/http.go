@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	schemeHTTP        = "http"
 	maxRedirects      = 5
 	dialTimeout       = 10 * time.Second
 	headerTimeout     = 30 * time.Second
@@ -43,7 +44,7 @@ type httpObject struct {
 }
 
 func openHTTP(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
-	if strings.EqualFold(u.Scheme, "http") && !cfg.allowInsecure {
+	if strings.EqualFold(u.Scheme, schemeHTTP) && !cfg.allowInsecure {
 		return nil, ErrInsecure
 	}
 
@@ -89,7 +90,7 @@ func checkRedirect(allowInsecure bool) func(*http.Request, []*http.Request) erro
 		if len(via) >= maxRedirects {
 			return errTooManyRedirects
 		}
-		if req.URL.Scheme == "http" && !allowInsecure {
+		if req.URL.Scheme == schemeHTTP && !allowInsecure {
 			return ErrInsecure
 		}
 		return nil

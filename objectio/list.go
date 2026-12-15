@@ -71,3 +71,37 @@ func matchEntries(ctx context.Context, list lister, pattern string, maxKeys int)
 	}
 	return out, nil
 }
+
+// ErrListUnsupported is returned by List for a scheme that has no listing, such as https.
+var ErrListUnsupported = errors.New("objectio: listing is not supported for this scheme")
+
+// List returns the objects matching a pattern such as s3://bucket/logs/2026/*.parquet, where `*` stays within
+// one path segment. Names are keys within the bucket.
+func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) {
+	cfg, err := newConfig(opts)
+	if err != nil {
+		return nil, err
+	}
+	scheme, rest, found := strings.Cut(pattern, "://")
+	if !found {
+		return nil, errInvalidURL
+	}
+	switch strings.ToLower(scheme) {
+	case "s3":
+		bucket, keyPattern, _ := strings.Cut(rest, "/")
+		if bucket == "" {
+			return nil, errInvalidURL
+		}
+		client, clientErr := newS3Client(ctx, cfg)
+		if clientErr != nil {
+			return nil, clientErr
+		}
+		return matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys)
+	case "https", schemeHTTP:
+		return nil, fmt.Errorf("%w %q", ErrListUnsupported, scheme)
+	case "gs", "azblob":
+		return nil, fmt.Errorf("%w %q: not implemented yet", ErrUnsupportedScheme, scheme)
+	default:
+		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, scheme)
+	}
+}

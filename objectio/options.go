@@ -16,8 +16,12 @@ type Option func(*config) error
 
 type config struct {
 	tls           *tls.Config
+	endpoint      string
+	region        string
 	reader        []rangeio.Option
 	workers       int
+	maxKeys       int
+	pathStyle     bool
 	allowInsecure bool
 }
 
@@ -62,6 +66,41 @@ func WithTLSConfig(cfg *tls.Config) Option {
 func WithReaderOptions(opts ...rangeio.Option) Option {
 	return func(c *config) error {
 		c.reader = append(c.reader, opts...)
+		return nil
+	}
+}
+
+// WithEndpoint sends S3 requests to an S3-compatible service such as MinIO or an emulator instead of AWS.
+func WithEndpoint(endpoint string) Option {
+	return func(c *config) error {
+		c.endpoint = endpoint
+		return nil
+	}
+}
+
+// WithPathStyle addresses buckets as host/bucket/key, which most S3-compatible services need.
+func WithPathStyle() Option {
+	return func(c *config) error {
+		c.pathStyle = true
+		return nil
+	}
+}
+
+// WithRegion sets the S3 region, overriding the one from the environment or shared config.
+func WithRegion(region string) Option {
+	return func(c *config) error {
+		c.region = region
+		return nil
+	}
+}
+
+// WithMaxKeys caps how many matching objects List holds in memory; the default is 100,000.
+func WithMaxKeys(n int) Option {
+	return func(c *config) error {
+		if n <= 0 {
+			return fmt.Errorf("objectio: max keys %w", errNotPositive)
+		}
+		c.maxKeys = n
 		return nil
 	}
 }

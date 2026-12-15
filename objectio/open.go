@@ -44,9 +44,11 @@ func Open(ctx context.Context, rawURL string, opts ...Option) (*Object, error) {
 	}
 
 	switch strings.ToLower(u.Scheme) {
-	case "https", "http":
+	case "https", schemeHTTP:
 		return openHTTP(ctx, u, cfg)
-	case "s3", "gs", "azblob":
+	case "s3":
+		return openS3(ctx, u, cfg)
+	case "gs", "azblob":
 		return nil, fmt.Errorf("%w %q: not implemented yet", ErrUnsupportedScheme, u.Scheme)
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, u.Scheme)
