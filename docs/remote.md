@@ -19,7 +19,7 @@ res, err := streamio.ProcessReaderAt(ctx, streamio.Source{Reader: ra, Size: ra.S
 ```
 
 `rangeio` does not import `streamio` and has no cloud dependency. The adapters that implement
-`RangeReader` for S3, GCS, Azure and HTTPS are planned as a separate module.
+`RangeReader` for S3, GCS, Azure and HTTPS are in the separate `objectio` module ([objectio.md](objectio.md)).
 
 ## What it does
 
