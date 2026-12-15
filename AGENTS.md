@@ -18,7 +18,8 @@ non-trivial changes — it documents *why* the code is shaped the way it is, not
 - `rangeio` — range-coalescing, caching `io.ReaderAt` for objects fetched by byte range (experimental; no
   cloud dependencies, does not import the root package).
 - `objectio` — separate Go module (own `go.mod`, `objectio/v*` tags): opens remote objects (https today) as
-  `rangeio` readers. Not part of `./...`; see the `objectio-*` make targets below.
+  `rangeio` readers. Not part of `./...`; see the `objectio-*` make targets below. Each store is its own
+  package under `objectio/providers/{aws,gcp,azure}`, passed to `Open` with `WithProviders` (no `init`, no tags).
 - `record` — canonical format-neutral row type (`Record`, `Field`, `Value`) and its column-wise sibling
   (`Batch`, `Column`); public (experimental) so custom pipeline stages and consumers can use them.
 - `internal/formatio` — the generic cross-format seam (`RecordDecoder`/`RecordEncoder` interfaces).

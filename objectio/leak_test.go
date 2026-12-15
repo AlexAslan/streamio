@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"testing"
 
@@ -13,6 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio/objectio"
+	"github.com/AlexAslan/streamio/objectio/providers/aws"
+	"github.com/AlexAslan/streamio/objectio/providers/azure"
+	"github.com/AlexAslan/streamio/objectio/providers/gcp"
 )
 
 const leak = "topsecret"
@@ -37,10 +39,6 @@ func TestCloudErrorsNeverLeakSecrets(t *testing.T) {
 		{scheme: "azblob", path: "account/container/dir/key.json"},
 	}
 
-	providers = slices.DeleteFunc(providers, func(p provider) bool {
-		return (p.scheme == "s3" && !s3Built) || (p.scheme == "gs" && !gcsBuilt) || (p.scheme == "azblob" && !azureBuilt)
-	})
-
 	for _, status := range []int{http.StatusInternalServerError, http.StatusForbidden, http.StatusNotFound, 0} {
 		for _, p := range providers {
 			t.Run(p.scheme+"/"+strconv.Itoa(status), func(t *testing.T) {
@@ -54,6 +52,7 @@ func TestCloudErrorsNeverLeakSecrets(t *testing.T) {
 					defer srv.Close()
 				}
 				opts := append([]objectio.Option{
+					objectio.WithProviders(aws.New(), gcp.New(), azure.New()),
 					objectio.WithEndpoint(endpoint),
 					objectio.WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
 				}, p.opts...)
@@ -76,11 +75,12 @@ func TestEndpointWithSecretsIsRejectedWithoutEchoingThem(t *testing.T) {
 		"https://host/?sig=" + leak,
 		"https://host/#" + leak,
 	} {
-		_, err := objectio.Open(t.Context(), "s3://b/k", objectio.WithEndpoint(endpoint))
+		_, err := objectio.Open(t.Context(), "s3://b/k", objectio.WithProviders(aws.New()), objectio.WithEndpoint(endpoint))
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), leak)
 	}
-	_, err := objectio.Open(t.Context(), "s3://b/k", objectio.WithEndpoint("ftp://"+leak))
+	_, err := objectio.Open(t.Context(), "s3://b/k",
+		objectio.WithProviders(aws.New()), objectio.WithEndpoint("ftp://"+leak))
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), leak)
 }

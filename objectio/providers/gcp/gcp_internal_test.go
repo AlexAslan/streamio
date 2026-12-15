@@ -1,6 +1,4 @@
-//go:build !objectio_no_gcs
-
-package objectio
+package gcp
 
 import (
 	"bytes"
@@ -15,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/googleapi"
 
+	"github.com/AlexAslan/streamio/objectio"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -45,17 +44,16 @@ func (f *fakeGCS) rangeReader(_ context.Context, _ string, gen, off, length int6
 	return io.NopCloser(bytes.NewReader(f.data[off:end])), int64(len(f.data)), nil
 }
 
-func (f *fakeGCS) list(_ context.Context, _ string, _ func(Entry) bool) error { return nil }
+func (f *fakeGCS) list(_ context.Context, _ string, _ func(objectio.Entry) bool) error { return nil }
 
 func TestOpenGCSWith(t *testing.T) {
 	t.Parallel()
-	cfg, err := newConfig(nil)
-	require.NoError(t, err)
+	cfg := objectio.Settings{}
 	data := strings.Repeat("0123456789", 1000)
 
-	open := func(t *testing.T, f *fakeGCS) *Object {
+	open := func(t *testing.T, f *fakeGCS) *object {
 		t.Helper()
-		obj, openErr := openGCSWith(t.Context(), f, "bkt", "obj", cfg)
+		obj, openErr := openObj(t.Context(), f, "obj", cfg)
 		require.NoError(t, openErr)
 		t.Cleanup(func() { _ = obj.Close() })
 		return obj
@@ -74,7 +72,7 @@ func TestOpenGCSWith(t *testing.T) {
 
 	t.Run("missing", func(t *testing.T) {
 		t.Parallel()
-		_, openErr := openGCSWith(t.Context(), &fakeGCS{generation: 1}, "bkt", "nope", cfg)
+		_, openErr := openObj(t.Context(), &fakeGCS{generation: 1}, "nope", cfg)
 		require.ErrorIs(t, openErr, rangeio.ErrNotFound)
 	})
 
@@ -100,8 +98,28 @@ func TestOpenGCSWith(t *testing.T) {
 
 func TestNewGCSClient_RefusesPlainHTTPEndpoint(t *testing.T) {
 	t.Parallel()
-	cfg, err := newConfig([]Option{WithEndpoint("http://localhost:4443")})
-	require.NoError(t, err)
-	_, _, err = newGCSClient(t.Context(), cfg)
-	require.ErrorIs(t, err, ErrInsecure)
+	cfg := objectio.Settings{Endpoint: "http://localhost:4443"}
+	_, _, err := newGCSClient(t.Context(), cfg)
+	require.ErrorIs(t, err, objectio.ErrInsecure)
+}
+
+// object adapts what the provider opens to a ReaderAt, as objectio.Open does.
+type object struct {
+	*rangeio.ReaderAt
+
+	info rangeio.Info
+}
+
+func (o *object) Info() rangeio.Info { return o.info }
+
+func openObj(ctx context.Context, api gcsBucket, key string, _ objectio.Settings) (*object, error) {
+	op, err := openGCSWith(ctx, api, "bkt", key)
+	if err != nil {
+		return nil, err
+	}
+	ra, err := rangeio.New(ctx, op.Info, op.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return &object{ReaderAt: ra, info: op.Info}, nil
 }

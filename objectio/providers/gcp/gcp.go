@@ -1,6 +1,5 @@
-//go:build !objectio_no_gcs
-
-package objectio
+// Package gcp reads gs:// objects on Google Cloud Storage.
+package gcp
 
 import (
 	"context"
@@ -17,18 +16,37 @@ import (
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 
+	"github.com/AlexAslan/streamio/objectio"
+	"github.com/AlexAslan/streamio/objectio/internal/support"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
 // listAttempts bounds the SDK's own retries of a GCS listing.
 const listAttempts = 3
 
+// New returns the provider for gs:// URLs, to pass to objectio.WithProviders.
+//
+//nolint:ireturn // the provider type is private; callers only need the interface
+func New() objectio.Provider { return provider{} }
+
+type provider struct{}
+
+func (provider) Scheme() string { return "gs" }
+
+func (provider) Open(ctx context.Context, u *url.URL, cfg objectio.Settings) (objectio.Opened, error) {
+	return openGCS(ctx, u, cfg)
+}
+
+func (provider) List(ctx context.Context, rest string, cfg objectio.Settings) ([]objectio.Entry, error) {
+	return listGCS(ctx, rest, cfg)
+}
+
 // gcsBucket is the part of a GCS bucket objectio uses, so tests can replace it.
 type gcsBucket interface {
 	attrs(ctx context.Context, key string) (size, generation int64, err error)
 	// rangeReader returns the bytes [off, off+length) of one generation, and the size of that generation.
 	rangeReader(ctx context.Context, key string, generation, off, length int64) (io.ReadCloser, int64, error)
-	list(ctx context.Context, prefix string, yield func(Entry) bool) error
+	list(ctx context.Context, prefix string, yield func(objectio.Entry) bool) error
 }
 
 // sdkBucket is gcsBucket on the real SDK. Its own retries are off because rangeio retries.
@@ -56,7 +74,7 @@ func (b sdkBucket) rangeReader(
 	return r, r.Attrs.Size, nil
 }
 
-func (b sdkBucket) list(ctx context.Context, prefix string, yield func(Entry) bool) error {
+func (b sdkBucket) list(ctx context.Context, prefix string, yield func(objectio.Entry) bool) error {
 	// Listing is idempotent, so the SDK may retry it, but only a few times.
 	handle := b.handle.Retryer(storage.WithMaxAttempts(listAttempts))
 	it := handle.Objects(ctx, &storage.Query{Prefix: prefix})
@@ -71,7 +89,7 @@ func (b sdkBucket) list(ctx context.Context, prefix string, yield func(Entry) bo
 		if a.Name == "" { // a synthetic prefix entry, which only appears when a delimiter is set
 			continue
 		}
-		if !yield(Entry{
+		if !yield(objectio.Entry{
 			Name: a.Name, Size: a.Size, Version: strconv.FormatInt(a.Generation, 10), ModTime: a.Updated,
 		}) {
 			return nil
@@ -91,52 +109,52 @@ type gcsObject struct {
 // newGCSClient builds a client from Application Default Credentials. A custom endpoint, such as an
 // emulator, is used without credentials and over objectio's own transport, whose idle connections the
 // returned func closes. The SDK owns the transport for real GCS, and its idle connections expire on their own.
-func newGCSClient(ctx context.Context, cfg config) (*storage.Client, func(), error) {
+func newGCSClient(ctx context.Context, cfg objectio.Settings) (*storage.Client, func(), error) {
 	var (
 		opts      []option.ClientOption
 		closeIdle = func() {}
 	)
-	if cfg.endpoint != "" {
-		if strings.HasPrefix(strings.ToLower(cfg.endpoint), "http://") && !cfg.allowInsecure {
-			return nil, nil, ErrInsecure
+	if cfg.Endpoint != "" {
+		if strings.HasPrefix(strings.ToLower(cfg.Endpoint), "http://") && !cfg.AllowInsecure {
+			return nil, nil, objectio.ErrInsecure
 		}
-		tr := newTransport(cfg)
+		tr := support.NewTransport(cfg.TLS, cfg.Workers)
 		closeIdle = tr.CloseIdleConnections
 		opts = append(opts,
-			option.WithEndpoint(cfg.endpoint), option.WithoutAuthentication(),
+			option.WithEndpoint(cfg.Endpoint), option.WithoutAuthentication(),
 			option.WithHTTPClient(&http.Client{Transport: tr}))
 	}
 	client, err := storage.NewClient(ctx, opts...)
 	if err != nil {
 		closeIdle()
-		return nil, nil, fmt.Errorf("objectio: create GCS client: %w", cleanErr(err))
+		return nil, nil, fmt.Errorf("objectio: create GCS client: %w", support.CleanErr(err))
 	}
 	return client, func() { _ = client.Close(); closeIdle() }, nil
 }
 
-func openGCS(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
+func openGCS(ctx context.Context, u *url.URL, cfg objectio.Settings) (objectio.Opened, error) {
 	bucket, key := u.Host, strings.TrimPrefix(u.Path, "/")
 	if bucket == "" || key == "" {
-		return nil, errInvalidURL
+		return objectio.Opened{}, support.ErrInvalidURL
 	}
 	client, closeClient, err := newGCSClient(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return objectio.Opened{}, err
 	}
-	obj, err := openGCSWith(ctx, sdkBucket{client.Bucket(bucket)}, bucket, key, cfg)
+	op, err := openGCSWith(ctx, sdkBucket{client.Bucket(bucket)}, bucket, key)
 	if err != nil {
 		closeClient()
-		return nil, err
+		return objectio.Opened{}, err
 	}
-	obj.closeIdle = closeClient
-	return obj, nil
+	op.Close = closeClient
+	return op, nil
 }
 
-func openGCSWith(ctx context.Context, b gcsBucket, bucket, key string, cfg config) (*Object, error) {
+func openGCSWith(ctx context.Context, b gcsBucket, bucket, key string) (objectio.Opened, error) {
 	o := &gcsObject{bucket: b, key: key, name: rangeio.Redact("gs://" + bucket + "/" + key)}
 
 	type attrs struct{ size, generation int64 }
-	got, err := withRetry(ctx, func() (attrs, error) {
+	got, err := support.WithRetry(ctx, func() (attrs, error) {
 		size, generation, attrErr := b.attrs(ctx, key)
 		if attrErr != nil {
 			return attrs{}, o.wrap("open", 0, 0, attrErr)
@@ -144,18 +162,13 @@ func openGCSWith(ctx context.Context, b gcsBucket, bucket, key string, cfg confi
 		return attrs{size, generation}, nil
 	})
 	if err != nil {
-		return nil, err
+		return objectio.Opened{}, err
 	}
 	size, generation := got.size, got.generation
 	o.size, o.generation = size, generation
 
 	info := rangeio.Info{Name: o.name, Version: strconv.FormatInt(generation, 10), Size: size}
-	ropts := append([]rangeio.Option{rangeio.WithWorkers(cfg.workers)}, cfg.reader...)
-	ra, err := rangeio.New(ctx, info, o, ropts...)
-	if err != nil {
-		return nil, fmt.Errorf("objectio: %w", err)
-	}
-	return &Object{ReaderAt: ra, info: info}, nil
+	return objectio.Opened{Reader: o, Info: info}, nil
 }
 
 // ReadRange fetches length bytes at off of the pinned generation. GCS answers a replaced object with
@@ -170,7 +183,7 @@ func (o *gcsObject) ReadRange(ctx context.Context, off, length int64) (io.ReadCl
 		return nil, reqErr
 	}
 	if size != o.size {
-		drainClose(body)
+		support.DrainClose(body)
 		return nil, o.wrap("read", off, length, rangeio.ErrVersionChanged)
 	}
 	return body, nil
@@ -179,7 +192,7 @@ func (o *gcsObject) ReadRange(ctx context.Context, off, length int64) (io.ReadCl
 // wrap turns an SDK error into a rangeio.RequestError, using the HTTP status to pick the sentinel so that
 // rangeio retries only what is worth retrying.
 func (o *gcsObject) wrap(op string, off, length int64, err error) *rangeio.RequestError {
-	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: cleanErr(err)}
+	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: support.CleanErr(err)}
 	status := 0
 	var apiErr *googleapi.Error
 	switch {
@@ -187,7 +200,7 @@ func (o *gcsObject) wrap(op string, off, length int64, err error) *rangeio.Reque
 		status = http.StatusNotFound
 	case errors.As(err, &apiErr):
 		status = apiErr.Code
-		reqErr.RetryAfter = parseRetryAfter(apiErr.Header.Get("Retry-After"))
+		reqErr.RetryAfter = support.ParseRetryAfter(apiErr.Header.Get("Retry-After"))
 	}
 	reqErr.Status = status
 	if sentinel := rangeio.ErrorForStatus(status); sentinel != nil {
@@ -200,17 +213,17 @@ func (o *gcsObject) wrap(op string, off, length int64, err error) *rangeio.Reque
 }
 
 // listGCS lists the objects matching a gs:// pattern, given the part after "gs://".
-func listGCS(ctx context.Context, rest string, cfg config) ([]Entry, error) {
+func listGCS(ctx context.Context, rest string, cfg objectio.Settings) ([]objectio.Entry, error) {
 	bucket, keyPattern, _ := strings.Cut(rest, "/")
 	if bucket == "" {
-		return nil, errInvalidURL
+		return nil, support.ErrInvalidURL
 	}
 	client, closeClient, err := newGCSClient(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	defer closeClient()
-	return withURLs(withRetry(ctx, func() ([]Entry, error) {
-		return matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys)
+	return support.WithURLs(support.WithRetry(ctx, func() ([]objectio.Entry, error) {
+		return support.MatchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.MaxKeys)
 	}))("gs://" + bucket + "/")
 }

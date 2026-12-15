@@ -1,6 +1,6 @@
-//go:build integration && !objectio_no_gcs
+//go:build integration
 
-package objectio_test
+package gcp_test
 
 import (
 	"bytes"
@@ -20,6 +20,7 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/AlexAslan/streamio/objectio"
+	"github.com/AlexAslan/streamio/objectio/providers/gcp"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -88,7 +89,7 @@ func TestGCSEmulator(t *testing.T) {
 		assert.Len(t, keys, 5)
 	})
 
-	opts := []objectio.Option{objectio.WithEndpoint(endpoint), objectio.WithAllowInsecure()}
+	opts := []objectio.Option{withProvider, objectio.WithEndpoint(endpoint), objectio.WithAllowInsecure()}
 
 	t.Run("objectio open and read", func(t *testing.T) {
 		obj, oerr := objectio.Open(ctx, "gs://"+bucket+"/data/obj.bin",
@@ -124,3 +125,5 @@ func TestGCSEmulator(t *testing.T) {
 		require.ErrorIs(t, rerr, rangeio.ErrVersionChanged)
 	})
 }
+
+var withProvider = objectio.WithProviders(gcp.New())

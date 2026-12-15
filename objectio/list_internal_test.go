@@ -1,13 +1,10 @@
 package objectio
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
-
-var errFake = errors.New("fake failure")
 
 func TestList_Schemes(t *testing.T) {
 	t.Parallel()

@@ -1,6 +1,6 @@
-//go:build integration && !objectio_no_s3
+//go:build integration
 
-package objectio_test
+package aws_test
 
 import (
 	"bytes"
@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio/objectio"
+	awsprovider "github.com/AlexAslan/streamio/objectio/providers/aws"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -118,7 +119,7 @@ func TestS3Emulator(t *testing.T) {
 
 	t.Run("objectio open and read", func(t *testing.T) {
 		opts := []objectio.Option{
-			objectio.WithEndpoint(endpoint), objectio.WithPathStyle(), objectio.WithAllowInsecure(),
+			withProvider, objectio.WithEndpoint(endpoint), objectio.WithPathStyle(), objectio.WithAllowInsecure(),
 			objectio.WithReaderOptions(rangeio.WithBlockSize(1 << 20)),
 		}
 		obj, oerr := objectio.Open(ctx, "s3://"+bucket+"/data/obj.bin", opts...)
@@ -135,14 +136,14 @@ func TestS3Emulator(t *testing.T) {
 
 	t.Run("objectio list", func(t *testing.T) {
 		entries, lerr := objectio.List(ctx, "s3://"+bucket+"/logs/*.json",
-			objectio.WithEndpoint(endpoint), objectio.WithPathStyle(), objectio.WithAllowInsecure())
+			withProvider, objectio.WithEndpoint(endpoint), objectio.WithPathStyle(), objectio.WithAllowInsecure())
 		require.NoError(t, lerr)
 		assert.Len(t, entries, 5)
 		assert.Equal(t, "s3://"+bucket+"/logs/0.json", entries[0].URL)
 	})
 
 	t.Run("missing and replaced", func(t *testing.T) {
-		opts := []objectio.Option{objectio.WithEndpoint(endpoint), objectio.WithPathStyle(), objectio.WithAllowInsecure()}
+		opts := []objectio.Option{withProvider, objectio.WithEndpoint(endpoint), objectio.WithPathStyle(), objectio.WithAllowInsecure()}
 		_, oerr := objectio.Open(ctx, "s3://"+bucket+"/nope", opts...)
 		require.ErrorIs(t, oerr, rangeio.ErrNotFound)
 
@@ -155,3 +156,5 @@ func TestS3Emulator(t *testing.T) {
 		require.ErrorIs(t, rerr, rangeio.ErrVersionChanged)
 	})
 }
+
+var withProvider = objectio.WithProviders(awsprovider.New())

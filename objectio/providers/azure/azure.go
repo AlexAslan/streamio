@@ -1,6 +1,5 @@
-//go:build !objectio_no_azure
-
-package objectio
+// Package azure reads azblob:// objects on Azure Blob Storage.
+package azure
 
 import (
 	"context"
@@ -19,17 +18,36 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 
+	"github.com/AlexAslan/streamio/objectio"
+	"github.com/AlexAslan/streamio/objectio/internal/support"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
 var errAzure = errors.New("azure error")
+
+// New returns the provider for azblob:// URLs, to pass to objectio.WithProviders.
+//
+//nolint:ireturn // the provider type is private; callers only need the interface
+func New() objectio.Provider { return provider{} }
+
+type provider struct{}
+
+func (provider) Scheme() string { return "azblob" }
+
+func (provider) Open(ctx context.Context, u *url.URL, cfg objectio.Settings) (objectio.Opened, error) {
+	return openAzure(ctx, u, cfg)
+}
+
+func (provider) List(ctx context.Context, rest string, cfg objectio.Settings) ([]objectio.Entry, error) {
+	return listAzure(ctx, rest, cfg)
+}
 
 // azContainer is the part of an Azure container objectio uses, so tests can replace it.
 type azContainer interface {
 	attrs(ctx context.Context, key string) (size int64, etag string, err error)
 	// rangeReader returns the bytes [off, off+length) of the blob if its ETag still matches, plus the blob's size.
 	rangeReader(ctx context.Context, key, etag string, off, length int64) (io.ReadCloser, int64, error)
-	list(ctx context.Context, prefix string, yield func(Entry) bool) error
+	list(ctx context.Context, prefix string, yield func(objectio.Entry) bool) error
 }
 
 // sdkContainer is azContainer on the real SDK.
@@ -72,7 +90,7 @@ func (c sdkContainer) rangeReader(
 	return resp.Body, size, nil
 }
 
-func (c sdkContainer) list(ctx context.Context, prefix string, yield func(Entry) bool) error {
+func (c sdkContainer) list(ctx context.Context, prefix string, yield func(objectio.Entry) bool) error {
 	pager := c.client.NewListBlobsFlatPager(c.container, &azblob.ListBlobsFlatOptions{Prefix: &prefix})
 	for pager.More() {
 		page, err := pager.NextPage(ctx)
@@ -83,7 +101,7 @@ func (c sdkContainer) list(ctx context.Context, prefix string, yield func(Entry)
 			if item == nil || item.Name == nil || item.Properties == nil {
 				continue
 			}
-			entry := Entry{Name: *item.Name, Version: etagString(item.Properties.ETag)}
+			entry := objectio.Entry{Name: *item.Name, Version: etagString(item.Properties.ETag)}
 			if item.Properties.ContentLength != nil {
 				entry.Size = *item.Properties.ContentLength
 			}
@@ -115,18 +133,18 @@ func derefString(s *string) string {
 // newAzureClient builds a client for account. Credentials come from AZURE_STORAGE_KEY (a shared key for
 // that account) if set, otherwise from the Azure default credential chain. A custom endpoint, such as an
 // emulator, replaces https://<account>.blob.core.windows.net/ and uses objectio's own transport.
-func newAzureClient(account string, cfg config) (*azblob.Client, func(), error) {
+func newAzureClient(account string, cfg objectio.Settings) (*azblob.Client, func(), error) {
 	serviceURL := "https://" + account + ".blob.core.windows.net/"
 	closeIdle := func() {}
 	opts := &azblob.ClientOptions{ClientOptions: azcore.ClientOptions{
 		Retry: policy.RetryOptions{MaxRetries: -1}, // rangeio retries
 	}}
-	if cfg.endpoint != "" {
-		if strings.HasPrefix(strings.ToLower(cfg.endpoint), "http://") && !cfg.allowInsecure {
-			return nil, nil, ErrInsecure
+	if cfg.Endpoint != "" {
+		if strings.HasPrefix(strings.ToLower(cfg.Endpoint), "http://") && !cfg.AllowInsecure {
+			return nil, nil, objectio.ErrInsecure
 		}
-		serviceURL = cfg.endpoint
-		tr := newTransport(cfg)
+		serviceURL = cfg.Endpoint
+		tr := support.NewTransport(cfg.TLS, cfg.Workers)
 		closeIdle = tr.CloseIdleConnections
 		opts.Transport = &http.Client{Transport: tr}
 		opts.InsecureAllowCredentialWithHTTP = true
@@ -149,7 +167,7 @@ func newAzureClient(account string, cfg config) (*azblob.Client, func(), error) 
 	}
 	if err != nil {
 		closeIdle()
-		return nil, nil, fmt.Errorf("objectio: create Azure client: %w", cleanErr(err))
+		return nil, nil, fmt.Errorf("objectio: create Azure client: %w", support.CleanErr(err))
 	}
 	return client, closeIdle, nil
 }
@@ -173,32 +191,32 @@ type azureObject struct {
 	size      int64
 }
 
-func openAzure(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
+func openAzure(ctx context.Context, u *url.URL, cfg objectio.Settings) (objectio.Opened, error) {
 	ref, ok := splitAzure(u.Host + u.Path)
 	if !ok || ref.key == "" {
-		return nil, errInvalidURL
+		return objectio.Opened{}, support.ErrInvalidURL
 	}
 	client, closeIdle, err := newAzureClient(ref.account, cfg)
 	if err != nil {
-		return nil, err
+		return objectio.Opened{}, err
 	}
-	obj, err := openAzureWith(ctx, sdkContainer{client, ref.container}, ref.account+"/"+ref.container, ref.key, cfg)
+	op, err := openAzureWith(ctx, sdkContainer{client, ref.container}, ref.account+"/"+ref.container, ref.key)
 	if err != nil {
 		closeIdle()
-		return nil, err
+		return objectio.Opened{}, err
 	}
-	obj.closeIdle = closeIdle
-	return obj, nil
+	op.Close = closeIdle
+	return op, nil
 }
 
-func openAzureWith(ctx context.Context, c azContainer, where, key string, cfg config) (*Object, error) {
+func openAzureWith(ctx context.Context, c azContainer, where, key string) (objectio.Opened, error) {
 	o := &azureObject{container: c, key: key, name: rangeio.Redact("azblob://" + where + "/" + key)}
 
 	type attrs struct {
 		etag string
 		size int64
 	}
-	got, err := withRetry(ctx, func() (attrs, error) {
+	got, err := support.WithRetry(ctx, func() (attrs, error) {
 		size, etag, attrErr := c.attrs(ctx, key)
 		if attrErr != nil {
 			return attrs{}, o.wrap("open", 0, 0, attrErr)
@@ -206,18 +224,13 @@ func openAzureWith(ctx context.Context, c azContainer, where, key string, cfg co
 		return attrs{etag, size}, nil
 	})
 	if err != nil {
-		return nil, err
+		return objectio.Opened{}, err
 	}
 	size, etag := got.size, got.etag
 	o.size, o.version = size, etag
 
 	info := rangeio.Info{Name: o.name, Version: etag, Size: size}
-	ropts := append([]rangeio.Option{rangeio.WithWorkers(cfg.workers)}, cfg.reader...)
-	ra, err := rangeio.New(ctx, info, o, ropts...)
-	if err != nil {
-		return nil, fmt.Errorf("objectio: %w", err)
-	}
-	return &Object{ReaderAt: ra, info: info}, nil
+	return objectio.Opened{Reader: o, Info: info}, nil
 }
 
 // ReadRange fetches length bytes at off, failing with rangeio.ErrVersionChanged if the blob was replaced.
@@ -226,8 +239,9 @@ func (o *azureObject) ReadRange(ctx context.Context, off, length int64) (io.Read
 	if err != nil {
 		return nil, o.wrap("read", off, length, err)
 	}
-	if size != o.size {
-		drainClose(body)
+	// A size of -1 means the response did not say; only a size that differs proves the blob was replaced.
+	if size >= 0 && size != o.size {
+		support.DrainClose(body)
 		return nil, o.wrap("read", off, length, rangeio.ErrVersionChanged)
 	}
 	return body, nil
@@ -236,14 +250,14 @@ func (o *azureObject) ReadRange(ctx context.Context, off, length int64) (io.Read
 // wrap turns an SDK error into a rangeio.RequestError, using the HTTP status to pick the sentinel so that
 // rangeio retries only what is worth retrying.
 func (o *azureObject) wrap(op string, off, length int64, err error) *rangeio.RequestError {
-	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: cleanErr(err)}
+	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: support.CleanErr(err)}
 	var respErr *azcore.ResponseError
 	if errors.As(err, &respErr) {
 		reqErr.Status = respErr.StatusCode
 		// The SDK's message quotes the request URL, so only its error code is kept.
 		reqErr.Err = fmt.Errorf("%w %q", errAzure, respErr.ErrorCode)
 		if respErr.RawResponse != nil {
-			reqErr.RetryAfter = parseRetryAfter(respErr.RawResponse.Header.Get("Retry-After"))
+			reqErr.RetryAfter = support.ParseRetryAfter(respErr.RawResponse.Header.Get("Retry-After"))
 		}
 		if sentinel := rangeio.ErrorForStatus(reqErr.Status); sentinel != nil {
 			reqErr.Err = sentinel
@@ -256,17 +270,17 @@ func (o *azureObject) wrap(op string, off, length int64, err error) *rangeio.Req
 }
 
 // listAzure lists the blobs of an azblob:// pattern; rest is everything after the scheme.
-func listAzure(ctx context.Context, rest string, cfg config) ([]Entry, error) {
+func listAzure(ctx context.Context, rest string, cfg objectio.Settings) ([]objectio.Entry, error) {
 	ref, ok := splitAzure(rest)
 	if !ok {
-		return nil, errInvalidURL
+		return nil, support.ErrInvalidURL
 	}
 	client, closeIdle, clientErr := newAzureClient(ref.account, cfg)
 	if clientErr != nil {
 		return nil, clientErr
 	}
 	defer closeIdle()
-	return withURLs(withRetry(ctx, func() ([]Entry, error) {
-		return matchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.maxKeys)
+	return support.WithURLs(support.WithRetry(ctx, func() ([]objectio.Entry, error) {
+		return support.MatchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.MaxKeys)
 	}))("azblob://" + ref.account + "/" + ref.container + "/")
 }

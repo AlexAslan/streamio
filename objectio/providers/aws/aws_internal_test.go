@@ -1,10 +1,9 @@
-//go:build !objectio_no_s3
-
-package objectio
+package aws
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/AlexAslan/streamio/objectio"
+	"github.com/AlexAslan/streamio/objectio/internal/support"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -120,10 +121,9 @@ func TestOpenS3With_ReadsWholeObject(t *testing.T) {
 	t.Parallel()
 	data := strings.Repeat("0123456789", 1000)
 	f := newFake(data)
-	cfg, err := newConfig(nil)
-	require.NoError(t, err)
+	cfg := objectio.Settings{}
 
-	obj, err := openS3With(t.Context(), f, "bkt", "dir/obj.ndjson", cfg)
+	obj, err := openObj(t.Context(), f, "dir/obj.ndjson", cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = obj.Close() })
 
@@ -141,19 +141,18 @@ func TestOpenS3With_ReadsWholeObject(t *testing.T) {
 
 func TestOpenS3With_Errors(t *testing.T) {
 	t.Parallel()
-	cfg, err := newConfig(nil)
-	require.NoError(t, err)
+	cfg := objectio.Settings{}
 
 	t.Run("missing object", func(t *testing.T) {
 		t.Parallel()
-		_, openErr := openS3With(t.Context(), newFake("x"), "bkt", "nope", cfg)
+		_, openErr := openObj(t.Context(), newFake("x"), "nope", cfg)
 		require.ErrorIs(t, openErr, rangeio.ErrNotFound)
 	})
 
 	t.Run("version changed", func(t *testing.T) {
 		t.Parallel()
 		f := newFake(strings.Repeat("a", 100))
-		obj, openErr := openS3With(t.Context(), f, "bkt", "dir/obj.ndjson", cfg)
+		obj, openErr := openObj(t.Context(), f, "dir/obj.ndjson", cfg)
 		require.NoError(t, openErr)
 		t.Cleanup(func() { _ = obj.Close() })
 		f.etag = `"other"`
@@ -165,7 +164,7 @@ func TestOpenS3With_Errors(t *testing.T) {
 		t.Parallel()
 		f := newFake("x")
 		f.getErr = respErr(http.StatusForbidden)
-		obj, openErr := openS3With(t.Context(), f, "bkt", "dir/obj.ndjson", cfg)
+		obj, openErr := openObj(t.Context(), f, "dir/obj.ndjson", cfg)
 		require.NoError(t, openErr)
 		t.Cleanup(func() { _ = obj.Close() })
 		_, readErr := obj.ReadAt(make([]byte, 1), 0)
@@ -181,7 +180,7 @@ func TestS3Lister_Paginates(t *testing.T) {
 		f.objects[k] = []byte("x")
 	}
 
-	got, err := matchEntries(t.Context(), s3Lister(f, "bkt"), "logs/*.json", 0)
+	got, err := support.MatchEntries(t.Context(), s3Lister(f, "bkt"), "logs/*.json", 0)
 	require.NoError(t, err)
 	names := make([]string, 0, len(got))
 	for _, e := range got {
@@ -193,27 +192,48 @@ func TestS3Lister_Paginates(t *testing.T) {
 
 func TestNewS3Client_RefusesPlainHTTPEndpoint(t *testing.T) {
 	t.Parallel()
-	cfg, err := newConfig([]Option{WithEndpoint("http://localhost:4566")})
-	require.NoError(t, err)
-	_, _, err = newS3Client(t.Context(), cfg)
-	require.ErrorIs(t, err, ErrInsecure)
+	cfg := objectio.Settings{Endpoint: "http://localhost:4566"}
+	_, _, err := newS3Client(t.Context(), cfg)
+	require.ErrorIs(t, err, objectio.ErrInsecure)
 }
 
 func TestOpenS3With_RetriesTheProbe(t *testing.T) {
 	t.Parallel()
-	cfg, err := newConfig(nil)
-	require.NoError(t, err)
+	cfg := objectio.Settings{}
 
 	f := newFake("0123456789")
 	f.headErrs = []error{respErr(http.StatusServiceUnavailable), respErr(http.StatusInternalServerError)}
-	obj, err := openS3With(t.Context(), f, "bkt", "dir/obj.ndjson", cfg)
+	obj, err := openObj(t.Context(), f, "dir/obj.ndjson", cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = obj.Close() })
 	assert.Equal(t, 3, f.heads)
 
 	f = newFake("0123456789")
 	f.headErrs = []error{respErr(http.StatusForbidden)}
-	_, err = openS3With(t.Context(), f, "bkt", "dir/obj.ndjson", cfg)
+	_, err = openObj(t.Context(), f, "dir/obj.ndjson", cfg)
 	require.ErrorIs(t, err, rangeio.ErrPermission)
 	assert.Equal(t, 1, f.heads, "a forbidden object is not retried")
+}
+
+var errFake = errors.New("fake failure")
+
+// object adapts what the provider opens to a ReaderAt, as objectio.Open does.
+type object struct {
+	*rangeio.ReaderAt
+
+	info rangeio.Info
+}
+
+func (o *object) Info() rangeio.Info { return o.info }
+
+func openObj(ctx context.Context, api s3API, key string, _ objectio.Settings) (*object, error) {
+	op, err := openS3With(ctx, api, "bkt", key)
+	if err != nil {
+		return nil, err
+	}
+	ra, err := rangeio.New(ctx, op.Info, op.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return &object{ReaderAt: ra, info: op.Info}, nil
 }

@@ -1,6 +1,4 @@
-//go:build !objectio_no_azure
-
-package objectio
+package azure
 
 import (
 	"bytes"
@@ -15,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/AlexAslan/streamio/objectio"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -24,6 +23,8 @@ type fakeAzure struct {
 	etag string
 	data []byte
 	gets int
+	// unknownSize makes the response omit the blob's total size, as a missing Content-Range does.
+	unknownSize bool
 }
 
 func (f *fakeAzure) attrs(_ context.Context, key string) (int64, string, error) {
@@ -42,20 +43,23 @@ func (f *fakeAzure) rangeReader(_ context.Context, _, etag string, off, length i
 		return nil, 0, &azcore.ResponseError{StatusCode: http.StatusPreconditionFailed}
 	}
 	end := min(off+length, int64(len(f.data)))
-	return io.NopCloser(bytes.NewReader(f.data[off:end])), int64(len(f.data)), nil
+	size := int64(len(f.data))
+	if f.unknownSize {
+		size = -1
+	}
+	return io.NopCloser(bytes.NewReader(f.data[off:end])), size, nil
 }
 
-func (f *fakeAzure) list(context.Context, string, func(Entry) bool) error { return nil }
+func (f *fakeAzure) list(context.Context, string, func(objectio.Entry) bool) error { return nil }
 
 func TestOpenAzureWith(t *testing.T) {
 	t.Parallel()
-	cfg, err := newConfig(nil)
-	require.NoError(t, err)
+	cfg := objectio.Settings{}
 	data := strings.Repeat("0123456789", 1000)
 
-	open := func(t *testing.T, f *fakeAzure) *Object {
+	open := func(t *testing.T, f *fakeAzure) *object {
 		t.Helper()
-		obj, openErr := openAzureWith(t.Context(), f, "acct/cont", "obj", cfg)
+		obj, openErr := openObj(t.Context(), f, "obj", cfg)
 		require.NoError(t, openErr)
 		t.Cleanup(func() { _ = obj.Close() })
 		return obj
@@ -74,7 +78,7 @@ func TestOpenAzureWith(t *testing.T) {
 
 	t.Run("missing", func(t *testing.T) {
 		t.Parallel()
-		_, openErr := openAzureWith(t.Context(), &fakeAzure{}, "acct/cont", "nope", cfg)
+		_, openErr := openObj(t.Context(), &fakeAzure{}, "nope", cfg)
 		require.ErrorIs(t, openErr, rangeio.ErrNotFound)
 	})
 
@@ -98,12 +102,24 @@ func TestOpenAzureWith(t *testing.T) {
 	})
 }
 
+func TestAzureReadWithoutATotalSizeIsNotAVersionChange(t *testing.T) {
+	t.Parallel()
+	f := &fakeAzure{data: []byte("0123456789"), etag: `"v1"`, unknownSize: true}
+	obj, err := openObj(t.Context(), f, "obj", objectio.Settings{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = obj.Close() })
+
+	got := make([]byte, 5)
+	_, err = obj.ReadAt(got, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "01234", string(got))
+}
+
 func TestAzureErrorsOmitTheRequestURL(t *testing.T) {
 	t.Parallel()
-	cfg, err := newConfig(nil)
-	require.NoError(t, err)
+	cfg := objectio.Settings{}
 	f := &fakeAzure{data: []byte("0123456789"), etag: `"v1"`}
-	obj, err := openAzureWith(t.Context(), f, "acct/cont", "obj", cfg)
+	obj, err := openObj(t.Context(), f, "obj", cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = obj.Close() })
 
@@ -133,8 +149,28 @@ func TestSplitAzure(t *testing.T) {
 
 func TestNewAzureClient_RefusesPlainHTTPEndpoint(t *testing.T) {
 	t.Parallel()
-	cfg, err := newConfig([]Option{WithEndpoint("http://localhost:4577/acct")})
-	require.NoError(t, err)
-	_, _, err = newAzureClient("acct", cfg)
-	require.ErrorIs(t, err, ErrInsecure)
+	cfg := objectio.Settings{Endpoint: "http://localhost:4577/acct"}
+	_, _, err := newAzureClient("acct", cfg)
+	require.ErrorIs(t, err, objectio.ErrInsecure)
+}
+
+// object adapts what the provider opens to a ReaderAt, as objectio.Open does.
+type object struct {
+	*rangeio.ReaderAt
+
+	info rangeio.Info
+}
+
+func (o *object) Info() rangeio.Info { return o.info }
+
+func openObj(ctx context.Context, api azContainer, key string, _ objectio.Settings) (*object, error) {
+	op, err := openAzureWith(ctx, api, "acct/cont", key)
+	if err != nil {
+		return nil, err
+	}
+	ra, err := rangeio.New(ctx, op.Info, op.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return &object{ReaderAt: ra, info: op.Info}, nil
 }

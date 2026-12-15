@@ -1,6 +1,6 @@
-//go:build integration && !objectio_no_azure
+//go:build integration
 
-package objectio_test
+package azure_test
 
 import (
 	"bytes"
@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio/objectio"
+	"github.com/AlexAslan/streamio/objectio/providers/azure"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -109,7 +110,7 @@ func TestAzureEmulator(t *testing.T) {
 		assert.Greater(t, pages, 1, "emulator ignored MaxResults")
 	})
 
-	opts := []objectio.Option{objectio.WithEndpoint(endpoint), objectio.WithAllowInsecure()}
+	opts := []objectio.Option{withProvider, objectio.WithEndpoint(endpoint), objectio.WithAllowInsecure()}
 	base := "azblob://" + azAccount + "/" + container + "/"
 
 	t.Run("objectio open and read", func(t *testing.T) {
@@ -146,3 +147,5 @@ func TestAzureEmulator(t *testing.T) {
 		require.ErrorIs(t, rerr, rangeio.ErrVersionChanged)
 	})
 }
+
+var withProvider = objectio.WithProviders(azure.New())

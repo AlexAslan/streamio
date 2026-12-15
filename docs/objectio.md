@@ -8,13 +8,20 @@
 (see [remote.md](remote.md) for how, and for the measured costs):
 
 ```go
-obj, err := objectio.Open(ctx, "s3://bucket/logs/2026/12/part-0.parquet")
+import (
+    "github.com/AlexAslan/streamio/objectio"
+    "github.com/AlexAslan/streamio/objectio/providers/aws"
+)
+
+obj, err := objectio.Open(ctx, "s3://bucket/logs/2026/12/part-0.parquet",
+    objectio.WithProviders(aws.New()))
 if err != nil { ... }
 defer obj.Close()
 res, err := streamio.ProcessReaderAt(ctx, obj.Source(), handler)
 ```
 
-`ctx` bounds every read until `Close`. `obj.Info()` gives the display name, size and version, and the
+`ctx` bounds every read until `Close`. Only `https://` is built in; every other scheme needs the provider
+that serves it (see [Providers](#providers)). `obj.Info()` gives the display name, size and version, and the
 `Object` is a `*rangeio.ReaderAt`, so `Stats()` reports requests, bytes fetched and retries.
 
 ## URLs
@@ -81,30 +88,32 @@ Errors unwrap to the `rangeio` sentinels, so callers do not depend on a provider
   version seen at open (`If-Match` with the ETag for S3, Azure and HTTPS; the generation for GCS), so a
   replaced object fails instead of mixing old and new bytes. A weak ETag cannot be pinned, and an
   object with one is read unpinned.
-- `ErrUnsupportedScheme`, `ErrInsecure` and `ErrListUnsupported` come from `objectio` itself.
+- `ErrUnsupportedScheme` (no provider for the scheme), `ErrInsecure` and `ErrListUnsupported` come from `objectio` itself.
 
-## Build tags
+## Providers
 
-Every provider is built in by default. Each can be left out with its own tag, which also leaves its SDK
-modules out of the binary:
+Each store is its own package, and you pass the ones you want to `Open` and `List`. A program links only the
+SDKs of the providers it imports, so leaving one out leaves its SDK out of the binary:
 
-| Tag | Leaves out | Saves in a standalone program |
+| Package | Scheme | Adds to a standalone program |
 |---|---|---:|
-| `objectio_no_gcs` | `gs://` | 31.7 MB |
-| `objectio_no_s3` | `s3://` | 7.0 MB |
-| `objectio_no_azure` | `azblob://` | 3.6 MB |
+| `objectio/providers/aws` | `s3://` | 7.0 MB |
+| `objectio/providers/azure` | `azblob://` | 3.6 MB |
+| `objectio/providers/gcp` | `gs://` | 31.7 MB |
 
-```bash
-go build -tags objectio_no_gcs,objectio_no_azure ./...
+```go
+objectio.Open(ctx, url, objectio.WithProviders(aws.New(), azure.New()))
 ```
 
-With a tag, `Open` and `List` on that scheme fail with `objectio.ErrProviderNotBuilt`; `https://` is always
-there. A stripped program that only calls `Open` and `List` is 49.7 MB with everything, 18.0 MB without GCS
-and 10.8 MB without any cloud provider. Savings overlap (shared Google, gRPC and HTTP packages), so they do
-not add up. not add up. In the receiver's collector (stripped, 65.1 MB without objects) every provider adds
-23.7 MB, `objectio_no_gcs` 6.1 MB, and with GCS and Azure out 3.7 MB.
+A scheme with no provider fails with `objectio.ErrUnsupportedScheme`; `https://` is always there. There is
+no registry and no `init`: the providers a call can use are exactly the ones it was given. A stripped
+program that only calls `Open` and `List` is 49.7 MB with everything, 18.0 MB without GCS and 10.8 MB
+without any cloud provider. Savings overlap (shared Google, gRPC and HTTP packages), so they do not add
+up. In the receiver's collector (stripped, 65.1 MB without objects) every provider adds 23.7 MB, leaving
+out GCS adds 6.1 MB, and with GCS and Azure out 3.7 MB.
 
-
+A new store is a type with `Scheme`, `Open` and `List` (the `objectio.Provider` interface); `Open` returns
+a `rangeio.RangeReader` and the object's `rangeio.Info`, and `objectio` builds the cached reader around it.
 
 ## Limits
 
