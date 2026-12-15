@@ -342,5 +342,6 @@ API key or `Authorization`. Other schemes ignore it.
   a different server.
 - **Reserved names:** `Range`, `If-Match`, `Host`, `Accept-Encoding`, `User-Agent` and the connection and length
   headers belong to `objectio` and are refused.
+- **Checking:** `CheckHeader(name, value)` runs the same validation without opening anything.
 - **Secrets:** a header's value is never put in an error or a name, and a value with a control character is
   refused without being quoted.

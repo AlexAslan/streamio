@@ -124,8 +124,12 @@ func WithHeader(name, value string) Option {
 	}
 }
 
-// errBadHeader is returned for a header name or value that cannot be sent; the header's value is never quoted.
-var errBadHeader = errors.New("objectio: invalid header")
+// CheckHeader reports whether WithHeader would accept the name and value, so a configuration can be refused before
+// any object is opened. The error never quotes the value.
+func CheckHeader(name, value string) error { return validHeader(name, value) }
+
+// ErrBadHeader is returned for a header name or value that cannot be sent; the header's value is never quoted.
+var ErrBadHeader = errors.New("objectio: invalid header")
 
 // reservedHeaders are set by objectio itself, because the reader depends on them.
 func reservedHeader(canonical string) bool {
@@ -140,13 +144,13 @@ func reservedHeader(canonical string) bool {
 
 func validHeader(name, value string) error {
 	if name == "" || strings.ContainsFunc(name, func(r rune) bool { return !isTokenChar(r) }) {
-		return fmt.Errorf("%w: the name is not a valid token", errBadHeader)
+		return fmt.Errorf("%w: the name is not a valid token", ErrBadHeader)
 	}
 	if reservedHeader(http.CanonicalHeaderKey(name)) {
-		return fmt.Errorf("%w: %s is set by objectio", errBadHeader, http.CanonicalHeaderKey(name))
+		return fmt.Errorf("%w: %s is set by objectio", ErrBadHeader, http.CanonicalHeaderKey(name))
 	}
 	if strings.ContainsFunc(value, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
-		return fmt.Errorf("%w: %s has a control character in its value", errBadHeader, http.CanonicalHeaderKey(name))
+		return fmt.Errorf("%w: %s has a control character in its value", ErrBadHeader, http.CanonicalHeaderKey(name))
 	}
 	return nil
 }

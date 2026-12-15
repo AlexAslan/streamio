@@ -93,3 +93,10 @@ func TestWithHeader_ValueNeverAppearsInAnError(t *testing.T) {
 		assert.NotContains(t, err.Error(), headerSecret)
 	}
 }
+
+func TestCheckHeader(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, objectio.CheckHeader("X-Api-Key", headerSecret))
+	require.ErrorIs(t, objectio.CheckHeader("Range", "bytes=0-1"), objectio.ErrBadHeader)
+	require.ErrorIs(t, objectio.CheckHeader("X-Api-Key", "a\nb"), objectio.ErrBadHeader)
+}
