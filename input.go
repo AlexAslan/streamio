@@ -124,7 +124,7 @@ func openInput(ctx context.Context, src Source, cfg *options.Config) (Source, fu
 	}
 
 	if cfg.InputFormat != "" {
-		return src, release, nil
+		return guardSize(src), release, nil
 	}
 
 	head, err = readHead(src.Reader, src.Size)
@@ -142,5 +142,30 @@ func openInput(ctx context.Context, src Source, cfg *options.Config) (Source, fu
 			src.Name, hint, format, format)
 	}
 	cfg.InputFormat = format
-	return src, release, nil
+	return guardSize(src), release, nil
+}
+
+// guardSize returns src with a reader that fails a read ending before src.Size, so a source that
+// stops early (a dropped connection, a file truncated while being read) is reported as such rather
+// than as a malformed row.
+func guardSize(src Source) Source {
+	src.Reader = &sizeGuard{r: src.Reader, size: src.Size, name: src.Name}
+	return src
+}
+
+// sizeGuard is the io.ReaderAt that guardSize installs.
+type sizeGuard struct {
+	r    io.ReaderAt
+	name string
+	size int64
+}
+
+// ReadAt reads from the wrapped source and turns a short read inside the declared size into
+// io.ErrUnexpectedEOF naming the source.
+func (g *sizeGuard) ReadAt(p []byte, off int64) (int, error) {
+	n, err := g.r.ReadAt(p, off)
+	if want := min(int64(len(p)), g.size-off); off >= 0 && int64(n) < want && (err == nil || errors.Is(err, io.EOF)) {
+		return n, fmt.Errorf("%s: source ended at byte %d of %d: %w", g.name, off+int64(n), g.size, io.ErrUnexpectedEOF)
+	}
+	return n, err //nolint:wrapcheck // the guard is transparent; callers see the source's own error
 }
