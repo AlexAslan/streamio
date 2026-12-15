@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"runtime"
+	"runtime/pprof"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -383,7 +384,8 @@ func TestReaderAt_ReadAfterClose(t *testing.T) {
 //
 //nolint:paralleltest // a goroutine count is only meaningful while no parallel test is running
 func TestReaderAt_CloseStopsFetches(t *testing.T) {
-	before := runtime.NumGoroutine()
+	// Not parallel: the leak profile is process-wide, so a goroutine another test has left blocked would count.
+	before := leakedGoroutines(t)
 
 	f := newFake(testData(1000))
 	f.gate = make(chan struct{}) // never opened: every fetch hangs until the reader is closed
@@ -401,13 +403,19 @@ func TestReaderAt_CloseStopsFetches(t *testing.T) {
 	require.NoError(t, r.Close())
 	require.ErrorIs(t, <-done, rangeio.ErrClosed)
 
-	// Close has already waited for every fetch goroutine; the loop only absorbs the test's own reader
-	// goroutine finishing. require.Eventually is avoided because its condition runs in a goroutine.
-	deadline := time.Now().Add(5 * time.Second)
-	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	assert.LessOrEqual(t, runtime.NumGoroutine(), before, "goroutines left behind")
+	assert.Equal(t, before, leakedGoroutines(t), "goroutines left blocked forever")
+}
+
+// leakedGoroutines runs the runtime's leak detector and returns how many goroutines it has found
+// blocked on something nothing can reach. Writing the profile is what triggers the detection.
+func leakedGoroutines(t *testing.T) int {
+	t.Helper()
+
+	runtime.GC()
+	profile := pprof.Lookup("goroutineleak")
+	require.NotNil(t, profile)
+	require.NoError(t, profile.WriteTo(io.Discard, 1))
+	return profile.Count()
 }
 
 func TestReaderAt_CallerContextCancelStopsReads(t *testing.T) {

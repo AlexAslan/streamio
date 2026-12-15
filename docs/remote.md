@@ -27,6 +27,8 @@ res, err := streamio.ProcessReaderAt(ctx, streamio.Source{Reader: ra, Size: ra.S
   by every goroutine that needs it. An object smaller than a block is fetched with one request.
 - **Cache.** A block being fetched or copied is never evicted; idle blocks leave least-recently-used
   first. The default is 32 MiB per worker (`WithWorkers`), or set `WithCacheBlocks` or `WithMemoryLimit`.
+  The limits are soft while reads run: a read pins up to `WithReadAhead`+1 blocks, so many workers
+  on a small cache can hold more than the limit until they finish.
 - **Read-ahead.** After a stream has read two blocks in a row, the next two blocks are fetched in the
   background (`WithReadAhead`). Streams are told apart by where they left off, so interleaved workers
   each get their own read-ahead.

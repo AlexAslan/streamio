@@ -2,6 +2,7 @@ package rangeio_test
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -108,14 +109,17 @@ func TestReaderAt_ReadAheadStopsAtTheEndOfTheObject(t *testing.T) {
 func TestReaderAt_ReadAheadIsBounded(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(testData(10_000))
-	r := openFake(t, f, rangeio.WithBlockSize(100), rangeio.WithReadAhead(3), rangeio.WithWorkers(1),
-		rangeio.WithCacheBlocks(64))
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(testData(10_000))
+		r := openFake(t, f, rangeio.WithBlockSize(100), rangeio.WithReadAhead(3), rangeio.WithWorkers(1),
+			rangeio.WithCacheBlocks(64))
 
-	readRange(t, r, 0, 100)
-	readRange(t, r, 100, 100) // continuation: blocks 2, 3 and 4 are prefetched
+		readRange(t, r, 0, 100)
+		readRange(t, r, 100, 100) // continuation: blocks 2, 3 and 4 are prefetched
 
-	require.Eventually(t, func() bool { return f.requests.Load() == 5 }, 5*time.Second, time.Millisecond)
-	time.Sleep(50 * time.Millisecond)
-	assert.Equal(t, int64(5), f.requests.Load(), "two reads plus a window of three, and nothing beyond it")
+		synctest.Wait()
+		time.Sleep(50 * time.Millisecond) // virtual time: any further prefetch would have started by now
+		synctest.Wait()
+		assert.Equal(t, int64(5), f.requests.Load(), "two reads plus a window of three, and nothing beyond it")
+	})
 }

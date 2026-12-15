@@ -79,6 +79,8 @@ type block struct {
 	// discard asks fetch to free the buffer because a reader let go of the block while it was in flight.
 	finished bool
 	discard  bool
+	// prefetch marks a block started by read-ahead: fetch drops its pin and the prefetch slot itself.
+	prefetch bool
 	// pins counts the reads using the block; a pinned block is never evicted. Guarded by ReaderAt.mu.
 	pins int
 }
@@ -337,14 +339,7 @@ func (r *ReaderAt) readAhead(first int64) {
 			continue
 		}
 		r.prefetch++
-		blk := r.startLocked(idx)
-		r.wg.Go(func() {
-			<-blk.done
-			r.mu.Lock()
-			r.prefetch--
-			r.mu.Unlock()
-			r.release(blk)
-		})
+		r.startLocked(idx).prefetch = true
 	}
 }
 
@@ -369,7 +364,11 @@ func (r *ReaderAt) wait(blk *block) ([]byte, error) {
 func (r *ReaderAt) release(blk *block) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.releaseLocked(blk)
+}
 
+// releaseLocked is release for a caller that already holds r.mu.
+func (r *ReaderAt) releaseLocked(blk *block) {
 	blk.pins--
 	if blk.pins > 0 {
 		return
@@ -420,6 +419,11 @@ func (r *ReaderAt) fetch(blk *block, dst []byte) {
 			delete(r.blocks, blk.idx)
 			r.used -= int64(len(dst))
 		}
+	}
+	if blk.prefetch {
+		// Nobody waits on a prefetched block, so its own pin and prefetch slot are dropped here.
+		r.prefetch--
+		r.releaseLocked(blk)
 	}
 	if blk.discard {
 		r.freeLocked(blk)
@@ -498,11 +502,15 @@ func (r *ReaderAt) attempt(dst []byte, off, length int64) error {
 
 // spendRetry takes one retry from the reader's budget, reporting false when it is used up.
 func (r *ReaderAt) spendRetry() bool {
-	if r.retries.Add(1) > int64(r.cfg.retryBudget) {
-		r.retries.Add(-1)
-		return false
+	for {
+		spent := r.retries.Load()
+		if spent >= int64(r.cfg.retryBudget) {
+			return false
+		}
+		if r.retries.CompareAndSwap(spent, spent+1) {
+			return true
+		}
 	}
-	return true
 }
 
 // sleep waits d, or returns early with the reason if the reader is closed or its context ends.
