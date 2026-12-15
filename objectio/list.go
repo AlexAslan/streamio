@@ -112,7 +112,16 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 		defer closeClient()
 		return matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys)
 	case "azblob":
-		return nil, fmt.Errorf("%w %q: not implemented yet", ErrUnsupportedScheme, scheme)
+		ref, ok := splitAzure(rest)
+		if !ok {
+			return nil, errInvalidURL
+		}
+		client, closeIdle, clientErr := newAzureClient(ref.account, cfg)
+		if clientErr != nil {
+			return nil, clientErr
+		}
+		defer closeIdle()
+		return matchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.maxKeys)
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, scheme)
 	}

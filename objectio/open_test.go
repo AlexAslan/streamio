@@ -127,7 +127,6 @@ func TestOpen_RejectsWhatItCannotRead(t *testing.T) {
 	}{
 		{name: "http without opt-in", url: plain.url("/f", ""), want: objectio.ErrInsecure},
 		{name: "unknown scheme", url: "ftp://host/file", want: objectio.ErrUnsupportedScheme},
-		{name: "cloud scheme not built yet", url: "azblob://account/container/key", want: objectio.ErrUnsupportedScheme},
 		{
 			name: "server ignores ranges", url: ranged.url("/f", ""), want: rangeio.ErrRangeUnsupported,
 			opts: []objectio.Option{objectio.WithTLSConfig(ranged.tlsConfig())},

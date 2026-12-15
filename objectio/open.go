@@ -50,7 +50,7 @@ func Open(ctx context.Context, rawURL string, opts ...Option) (*Object, error) {
 	case "gs":
 		return openGCS(ctx, u, cfg)
 	case "azblob":
-		return nil, fmt.Errorf("%w %q: not implemented yet", ErrUnsupportedScheme, u.Scheme)
+		return openAzure(ctx, u, cfg)
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, u.Scheme)
 	}
