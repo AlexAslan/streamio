@@ -4,12 +4,17 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/url"
 	"runtime"
 
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
-var errNotPositive = errors.New("must be positive")
+var (
+	errNotPositive     = errors.New("must be positive")
+	errBadEndpoint     = errors.New("objectio: endpoint must be an http(s) URL")
+	errEndpointSecrets = errors.New("objectio: endpoint must not contain user info, a query or a fragment")
+)
 
 // Option configures Open.
 type Option func(*config) error
@@ -73,6 +78,14 @@ func WithReaderOptions(opts ...rangeio.Option) Option {
 // WithEndpoint sends S3 requests to an S3-compatible service such as MinIO or an emulator instead of AWS.
 func WithEndpoint(endpoint string) Option {
 	return func(c *config) error {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Host == "" || (u.Scheme != schemeHTTPS && u.Scheme != schemeHTTP) {
+			return errBadEndpoint
+		}
+		// An endpoint with a password or a signature would be echoed back by the SDKs in their errors.
+		if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errEndpointSecrets
+		}
 		c.endpoint = endpoint
 		return nil
 	}

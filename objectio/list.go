@@ -98,7 +98,7 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 		}
 		defer closeIdle()
 		return matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys)
-	case "https", schemeHTTP:
+	case schemeHTTPS, schemeHTTP:
 		return nil, fmt.Errorf("%w %q", ErrListUnsupported, scheme)
 	case "gs":
 		bucket, keyPattern, _ := strings.Cut(rest, "/")

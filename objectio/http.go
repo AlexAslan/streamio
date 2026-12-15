@@ -17,6 +17,7 @@ import (
 
 const (
 	schemeHTTP        = "http"
+	schemeHTTPS       = "https"
 	maxRedirects      = 5
 	dialTimeout       = 10 * time.Second
 	headerTimeout     = 30 * time.Second

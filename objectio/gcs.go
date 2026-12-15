@@ -18,6 +18,9 @@ import (
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
+// listAttempts bounds the SDK's own retries of a GCS listing.
+const listAttempts = 3
+
 // gcsBucket is the part of a GCS bucket objectio uses, so tests can replace it.
 type gcsBucket interface {
 	attrs(ctx context.Context, key string) (size, generation int64, err error)
@@ -52,7 +55,9 @@ func (b sdkBucket) rangeReader(
 }
 
 func (b sdkBucket) list(ctx context.Context, prefix string, yield func(Entry) bool) error {
-	it := b.handle.Objects(ctx, &storage.Query{Prefix: prefix})
+	// Listing is idempotent, so the SDK may retry it, but only a few times.
+	handle := b.handle.Retryer(storage.WithMaxAttempts(listAttempts))
+	it := handle.Objects(ctx, &storage.Query{Prefix: prefix})
 	for {
 		a, err := it.Next()
 		if errors.Is(err, iterator.Done) {

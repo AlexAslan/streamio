@@ -43,7 +43,7 @@ func Open(ctx context.Context, rawURL string, opts ...Option) (*Object, error) {
 	}
 
 	switch strings.ToLower(u.Scheme) {
-	case "https", schemeHTTP:
+	case schemeHTTPS, schemeHTTP:
 		return openHTTP(ctx, u, cfg)
 	case "s3":
 		return openS3(ctx, u, cfg)
