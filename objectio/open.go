@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/AlexAslan/streamio"
-	"github.com/AlexAslan/streamio/objectio/internal/support"
+	"github.com/AlexAslan/streamio/objectio/providerkit"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -16,9 +16,9 @@ var (
 	// ErrUnsupportedScheme is returned for a URL scheme with no provider: pass one with WithProviders.
 	ErrUnsupportedScheme = errors.New("objectio: no provider for this URL scheme")
 	// ErrInsecure is returned for an http:// URL, or a redirect to one, unless WithAllowInsecure is set.
-	ErrInsecure = support.ErrInsecure
+	ErrInsecure = providerkit.ErrInsecure
 
-	errInvalidURL = support.ErrInvalidURL
+	errInvalidURL = providerkit.ErrInvalidURL
 )
 
 // Provider reads objects from one kind of store, such as S3, for the URLs of one scheme.

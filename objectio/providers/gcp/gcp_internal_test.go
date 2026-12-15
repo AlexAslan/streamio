@@ -123,3 +123,14 @@ func openObj(ctx context.Context, api gcsBucket, key string, _ objectio.Settings
 	}
 	return &object{ReaderAt: ra, info: op.Info}, nil
 }
+
+func TestNewGCSClient_RefusesPlainHTTPEmulatorHostFromTheEnvironment(t *testing.T) {
+	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:4443")
+
+	_, _, err := newGCSClient(t.Context(), objectio.Settings{})
+	require.ErrorIs(t, err, objectio.ErrInsecure)
+
+	_, closeClient, err := newGCSClient(t.Context(), objectio.Settings{AllowInsecure: true})
+	require.NoError(t, err)
+	closeClient()
+}

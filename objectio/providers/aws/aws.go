@@ -16,7 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/AlexAslan/streamio/objectio"
-	"github.com/AlexAslan/streamio/objectio/internal/support"
+	"github.com/AlexAslan/streamio/objectio/providerkit"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -63,11 +63,14 @@ func newS3Client(ctx context.Context, cfg objectio.Settings) (*s3.Client, func()
 		return nil, nil, objectio.ErrInsecure
 	}
 
-	tr := support.NewTransport(cfg.TLS, cfg.Workers)
+	tr := providerkit.NewTransport(cfg.TLS, cfg.Workers)
 	httpClient := &http.Client{Transport: tr}
 	loadOpts := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithHTTPClient(httpClient),
 		awsconfig.WithRetryer(func() awssdk.Retryer { return awssdk.NopRetryer{} }),
+	}
+	if cfg.Anonymous {
+		loadOpts = append(loadOpts, awsconfig.WithCredentialsProvider(awssdk.AnonymousCredentials{}))
 	}
 	if cfg.Region != "" {
 		loadOpts = append(loadOpts, awsconfig.WithRegion(cfg.Region))
@@ -75,6 +78,12 @@ func newS3Client(ctx context.Context, cfg objectio.Settings) (*s3.Client, func()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOpts...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("objectio: load AWS config: %w", err)
+	}
+
+	// AWS_ENDPOINT_URL and the shared config can name an endpoint too, and must meet the same rule.
+	if awsCfg.BaseEndpoint != nil && providerkit.InsecureEndpoint(*awsCfg.BaseEndpoint) && !cfg.AllowInsecure {
+		tr.CloseIdleConnections()
+		return nil, nil, objectio.ErrInsecure
 	}
 
 	return s3.NewFromConfig(awsCfg, func(o *s3.Options) {
@@ -88,7 +97,7 @@ func newS3Client(ctx context.Context, cfg objectio.Settings) (*s3.Client, func()
 func openS3(ctx context.Context, u *url.URL, cfg objectio.Settings) (objectio.Opened, error) {
 	bucket, key := u.Host, strings.TrimPrefix(u.Path, "/")
 	if bucket == "" || key == "" {
-		return objectio.Opened{}, support.ErrInvalidURL
+		return objectio.Opened{}, providerkit.ErrInvalidURL
 	}
 	client, closeIdle, err := newS3Client(ctx, cfg)
 	if err != nil {
@@ -106,7 +115,7 @@ func openS3(ctx context.Context, u *url.URL, cfg objectio.Settings) (objectio.Op
 func openS3With(ctx context.Context, api s3API, bucket, key string) (objectio.Opened, error) {
 	o := &s3Object{api: api, bucket: bucket, key: key, name: rangeio.Redact("s3://" + bucket + "/" + key)}
 
-	head, err := support.WithRetry(ctx, func() (*s3.HeadObjectOutput, error) {
+	head, err := providerkit.WithRetry(ctx, func() (*s3.HeadObjectOutput, error) {
 		out, headErr := api.HeadObject(ctx, &s3.HeadObjectInput{Bucket: awssdk.String(bucket), Key: awssdk.String(key)})
 		if headErr != nil {
 			return nil, o.wrap("open", 0, 0, headErr)
@@ -141,7 +150,7 @@ func (o *s3Object) ReadRange(ctx context.Context, off, length int64) (io.ReadClo
 	}
 	contentRange := awssdk.ToString(out.ContentRange)
 	if verr := rangeio.ValidateRange(http.StatusPartialContent, contentRange, off, length, o.size); verr != nil {
-		support.DrainClose(out.Body)
+		providerkit.DrainClose(out.Body)
 		return nil, o.wrap("read", off, length, verr)
 	}
 	return out.Body, nil
@@ -150,7 +159,7 @@ func (o *s3Object) ReadRange(ctx context.Context, off, length int64) (io.ReadClo
 // wrap turns an SDK error into a rangeio.RequestError, using the HTTP status to pick the sentinel so that
 // rangeio retries only what is worth retrying.
 func (o *s3Object) wrap(op string, off, length int64, err error) *rangeio.RequestError {
-	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: support.CleanErr(err)}
+	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: providerkit.CleanErr(err)}
 	var respErr *awshttp.ResponseError
 	if errors.As(err, &respErr) {
 		reqErr.Status = respErr.HTTPStatusCode()
@@ -160,13 +169,13 @@ func (o *s3Object) wrap(op string, off, length int64, err error) *rangeio.Reques
 		if reqErr.Status == http.StatusRequestedRangeNotSatisfiable {
 			reqErr.Err = rangeio.ErrRangeUnsupported
 		}
-		reqErr.RetryAfter = support.ParseRetryAfter(respErr.HTTPResponse().Header.Get("Retry-After"))
+		reqErr.RetryAfter = providerkit.ParseRetryAfter(respErr.HTTPResponse().Header.Get("Retry-After"))
 	}
 	return reqErr
 }
 
 // s3Lister lists every key under prefix, following continuation tokens.
-func s3Lister(api s3API, bucket string) support.Lister {
+func s3Lister(api s3API, bucket string) providerkit.Lister {
 	return func(ctx context.Context, prefix string, yield func(objectio.Entry) bool) error {
 		pages := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
 			Bucket: awssdk.String(bucket),
@@ -198,14 +207,14 @@ func s3Lister(api s3API, bucket string) support.Lister {
 func listS3(ctx context.Context, rest string, cfg objectio.Settings) ([]objectio.Entry, error) {
 	bucket, keyPattern, _ := strings.Cut(rest, "/")
 	if bucket == "" {
-		return nil, support.ErrInvalidURL
+		return nil, providerkit.ErrInvalidURL
 	}
 	client, closeIdle, clientErr := newS3Client(ctx, cfg)
 	if clientErr != nil {
 		return nil, clientErr
 	}
 	defer closeIdle()
-	return support.WithURLs(support.WithRetry(ctx, func() ([]objectio.Entry, error) {
-		return support.MatchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.MaxKeys)
+	return providerkit.WithURLs(providerkit.WithRetry(ctx, func() ([]objectio.Entry, error) {
+		return providerkit.MatchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.MaxKeys)
 	}))("s3://" + bucket + "/")
 }

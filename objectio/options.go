@@ -12,10 +12,11 @@ import (
 )
 
 var (
-	errNotPositive     = errors.New("must be positive")
-	errBadEndpoint     = errors.New("objectio: endpoint must be an http(s) URL")
-	errBadProvider     = errors.New("objectio: a provider needs a scheme other than http and https")
-	errEndpointSecrets = errors.New("objectio: endpoint must not contain user info, a query or a fragment")
+	errNotPositive       = errors.New("must be positive")
+	errBadEndpoint       = errors.New("objectio: endpoint must be an http(s) URL")
+	errDuplicateProvider = errors.New("objectio: two providers for the scheme")
+	errBadProvider       = errors.New("objectio: a provider needs a scheme other than http and https")
+	errEndpointSecrets   = errors.New("objectio: endpoint must not contain user info, a query or a fragment")
 )
 
 // Option configures Open.
@@ -31,6 +32,7 @@ type config struct {
 	maxKeys       int
 	pathStyle     bool
 	allowInsecure bool
+	anonymous     bool
 }
 
 // Settings is what Open and List hand to a Provider: the options that apply to every store.
@@ -49,12 +51,14 @@ type Settings struct {
 	PathStyle bool
 	// AllowInsecure allows an http:// endpoint.
 	AllowInsecure bool
+	// Anonymous reads without credentials, for public buckets.
+	Anonymous bool
 }
 
 func (c config) settings() Settings {
 	return Settings{
 		TLS: c.tls, Endpoint: c.endpoint, Region: c.region, Workers: c.workers, MaxKeys: c.maxKeys,
-		PathStyle: c.pathStyle, AllowInsecure: c.allowInsecure,
+		PathStyle: c.pathStyle, AllowInsecure: c.allowInsecure, Anonymous: c.anonymous,
 	}
 }
 
@@ -80,6 +84,9 @@ func WithProviders(providers ...Provider) Option {
 			if scheme == "" || scheme == schemeHTTP || scheme == schemeHTTPS {
 				return errBadProvider
 			}
+			if _, dup := c.providers[scheme]; dup {
+				return fmt.Errorf("%w %q", errDuplicateProvider, scheme)
+			}
 			if c.providers == nil {
 				c.providers = map[string]Provider{}
 			}
@@ -104,6 +111,15 @@ func WithWorkers(n int) Option {
 func WithAllowInsecure() Option {
 	return func(c *config) error {
 		c.allowInsecure = true
+		return nil
+	}
+}
+
+// WithAnonymous reads without credentials, so a public bucket works with none configured. It applies to
+// s3://, gs:// and azblob:// objects and has no effect on https://.
+func WithAnonymous() Option {
+	return func(c *config) error {
+		c.anonymous = true
 		return nil
 	}
 }

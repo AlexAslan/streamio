@@ -19,7 +19,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 
 	"github.com/AlexAslan/streamio/objectio"
-	"github.com/AlexAslan/streamio/objectio/internal/support"
+	"github.com/AlexAslan/streamio/objectio/providerkit"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -144,7 +144,7 @@ func newAzureClient(account string, cfg objectio.Settings) (*azblob.Client, func
 			return nil, nil, objectio.ErrInsecure
 		}
 		serviceURL = cfg.Endpoint
-		tr := support.NewTransport(cfg.TLS, cfg.Workers)
+		tr := providerkit.NewTransport(cfg.TLS, cfg.Workers)
 		closeIdle = tr.CloseIdleConnections
 		opts.Transport = &http.Client{Transport: tr}
 		opts.InsecureAllowCredentialWithHTTP = true
@@ -154,7 +154,9 @@ func newAzureClient(account string, cfg objectio.Settings) (*azblob.Client, func
 		client *azblob.Client
 		err    error
 	)
-	if key := os.Getenv("AZURE_STORAGE_KEY"); key != "" {
+	if cfg.Anonymous {
+		client, err = azblob.NewClientWithNoCredential(serviceURL, opts)
+	} else if key := os.Getenv("AZURE_STORAGE_KEY"); key != "" {
 		var cred *azblob.SharedKeyCredential
 		if cred, err = azblob.NewSharedKeyCredential(account, key); err == nil {
 			client, err = azblob.NewClientWithSharedKeyCredential(serviceURL, cred, opts)
@@ -167,7 +169,7 @@ func newAzureClient(account string, cfg objectio.Settings) (*azblob.Client, func
 	}
 	if err != nil {
 		closeIdle()
-		return nil, nil, fmt.Errorf("objectio: create Azure client: %w", support.CleanErr(err))
+		return nil, nil, fmt.Errorf("objectio: create Azure client: %w", providerkit.CleanErr(err))
 	}
 	return client, closeIdle, nil
 }
@@ -194,7 +196,7 @@ type azureObject struct {
 func openAzure(ctx context.Context, u *url.URL, cfg objectio.Settings) (objectio.Opened, error) {
 	ref, ok := splitAzure(u.Host + u.Path)
 	if !ok || ref.key == "" {
-		return objectio.Opened{}, support.ErrInvalidURL
+		return objectio.Opened{}, providerkit.ErrInvalidURL
 	}
 	client, closeIdle, err := newAzureClient(ref.account, cfg)
 	if err != nil {
@@ -216,7 +218,7 @@ func openAzureWith(ctx context.Context, c azContainer, where, key string) (objec
 		etag string
 		size int64
 	}
-	got, err := support.WithRetry(ctx, func() (attrs, error) {
+	got, err := providerkit.WithRetry(ctx, func() (attrs, error) {
 		size, etag, attrErr := c.attrs(ctx, key)
 		if attrErr != nil {
 			return attrs{}, o.wrap("open", 0, 0, attrErr)
@@ -241,7 +243,7 @@ func (o *azureObject) ReadRange(ctx context.Context, off, length int64) (io.Read
 	}
 	// A size of -1 means the response did not say; only a size that differs proves the blob was replaced.
 	if size >= 0 && size != o.size {
-		support.DrainClose(body)
+		providerkit.DrainClose(body)
 		return nil, o.wrap("read", off, length, rangeio.ErrVersionChanged)
 	}
 	return body, nil
@@ -250,14 +252,14 @@ func (o *azureObject) ReadRange(ctx context.Context, off, length int64) (io.Read
 // wrap turns an SDK error into a rangeio.RequestError, using the HTTP status to pick the sentinel so that
 // rangeio retries only what is worth retrying.
 func (o *azureObject) wrap(op string, off, length int64, err error) *rangeio.RequestError {
-	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: support.CleanErr(err)}
+	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: providerkit.CleanErr(err)}
 	var respErr *azcore.ResponseError
 	if errors.As(err, &respErr) {
 		reqErr.Status = respErr.StatusCode
 		// The SDK's message quotes the request URL, so only its error code is kept.
 		reqErr.Err = fmt.Errorf("%w %q", errAzure, respErr.ErrorCode)
 		if respErr.RawResponse != nil {
-			reqErr.RetryAfter = support.ParseRetryAfter(respErr.RawResponse.Header.Get("Retry-After"))
+			reqErr.RetryAfter = providerkit.ParseRetryAfter(respErr.RawResponse.Header.Get("Retry-After"))
 		}
 		if sentinel := rangeio.ErrorForStatus(reqErr.Status); sentinel != nil {
 			reqErr.Err = sentinel
@@ -273,14 +275,14 @@ func (o *azureObject) wrap(op string, off, length int64, err error) *rangeio.Req
 func listAzure(ctx context.Context, rest string, cfg objectio.Settings) ([]objectio.Entry, error) {
 	ref, ok := splitAzure(rest)
 	if !ok {
-		return nil, support.ErrInvalidURL
+		return nil, providerkit.ErrInvalidURL
 	}
 	client, closeIdle, clientErr := newAzureClient(ref.account, cfg)
 	if clientErr != nil {
 		return nil, clientErr
 	}
 	defer closeIdle()
-	return support.WithURLs(support.WithRetry(ctx, func() ([]objectio.Entry, error) {
-		return support.MatchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.MaxKeys)
+	return providerkit.WithURLs(providerkit.WithRetry(ctx, func() ([]objectio.Entry, error) {
+		return providerkit.MatchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.MaxKeys)
 	}))("azblob://" + ref.account + "/" + ref.container + "/")
 }

@@ -44,7 +44,11 @@ with `go get github.com/AlexAslan/streamio/objectio`; the core module does not d
 - **GCS:** Application Default Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, workload identity, or the
   metadata server.
 - **Azure:** `AZURE_STORAGE_KEY` (a shared key for the account in the URL) if set, otherwise the Azure
-  default credential chain: environment, workload identity, managed identity, or the `az` login.
+  default credential chain: environment, workload identity, managed identity, or the `az` login. With none
+  of these configured the chain can take a few seconds to give up, so set `AZURE_STORAGE_KEY` or use
+  `WithAnonymous` for a public container.
+- **Public buckets:** `WithAnonymous()` sends no credentials, so a public bucket, container or object is read
+  with none configured.
 - **HTTPS:** none. Use a presigned URL; its query string is used for the request and never shown.
 
 ## Options
@@ -57,7 +61,9 @@ with `go get github.com/AlexAslan/streamio/objectio`; the core module does not d
 | `WithPathStyle()` | S3 addressing `host/bucket/key`, which most S3-compatible services need |
 | `WithRegion(r)` | S3 region, overriding the environment |
 | `WithTLSConfig(cfg)` | trust a private certificate authority |
-| `WithAllowInsecure()` | allow `http://` URLs, endpoints and redirects |
+| `WithAllowInsecure()` | allow `http://` URLs, endpoints and redirects, including `AWS_ENDPOINT_URL` and `STORAGE_EMULATOR_HOST` from the environment |
+| `WithAnonymous()` | read public objects without credentials (s3, gs and azblob) |
+| `WithProviders(...)` | the stores to read from, from `objectio/providers` |
 | `WithMaxKeys(n)` | cap on objects `List` holds (default 100,000) |
 
 An endpoint with user info, a query or a fragment is rejected, because the SDKs would repeat it in
@@ -114,6 +120,9 @@ out GCS adds 6.1 MB, and with GCS and Azure out 3.7 MB.
 
 A new store is a type with `Scheme`, `Open` and `List` (the `objectio.Provider` interface); `Open` returns
 a `rangeio.RangeReader` and the object's `rangeio.Info`, and `objectio` builds the cached reader around it.
+The `objectio/providerkit` package has what the built-in providers share (the transport, the retry loop, error
+cleaning and the listing matcher), so a provider in another module can use it too. Two providers for one scheme
+are refused.
 
 ## Limits
 

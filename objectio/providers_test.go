@@ -97,3 +97,12 @@ func TestProviders_InvalidProvidersAreRefused(t *testing.T) {
 		require.Error(t, err, name)
 	}
 }
+
+func TestProviders_TwoForOneSchemeAreRefused(t *testing.T) {
+	t.Parallel()
+
+	_, err := objectio.Open(t.Context(), "mem://bucket/key",
+		objectio.WithProviders(&memProvider{scheme: "mem"}, &memProvider{scheme: "MEM"}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "two providers")
+}

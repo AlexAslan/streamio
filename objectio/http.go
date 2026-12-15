@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/AlexAslan/streamio/objectio/internal/support"
+	"github.com/AlexAslan/streamio/objectio/providerkit"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -41,13 +41,13 @@ func openHTTP(ctx context.Context, u *url.URL, cfg config) (Opened, error) {
 		return Opened{}, ErrInsecure
 	}
 
-	tr := support.NewTransport(cfg.tls, cfg.workers)
+	tr := providerkit.NewTransport(cfg.tls, cfg.workers)
 	h := &httpObject{
 		client: &http.Client{Transport: tr, CheckRedirect: checkRedirect(cfg.allowInsecure)},
 		rawURL: u.String(),
 		name:   rangeio.Redact(u.String()),
 	}
-	if _, err := support.WithRetry(ctx, func() (struct{}, error) { return struct{}{}, h.probe(ctx) }); err != nil {
+	if _, err := providerkit.WithRetry(ctx, func() (struct{}, error) { return struct{}{}, h.probe(ctx) }); err != nil {
 		tr.CloseIdleConnections()
 		return Opened{}, err
 	}
@@ -71,11 +71,11 @@ func checkRedirect(allowInsecure bool) func(*http.Request, []*http.Request) erro
 // probe learns the object's size and version with a one-byte range request. A range request, unlike
 // HEAD, works with presigned URLs, which are signed for GET only.
 func (h *httpObject) probe(ctx context.Context) error {
-	resp, err := h.do(ctx, 0, 1, "") //nolint:bodyclose // support.DrainClose closes the body
+	resp, err := h.do(ctx, 0, 1, "") //nolint:bodyclose // providerkit.DrainClose closes the body
 	if err != nil {
 		return h.wrap("open", 0, 1, 0, err)
 	}
-	defer support.DrainClose(resp.Body)
+	defer providerkit.DrainClose(resp.Body)
 
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
@@ -115,14 +115,14 @@ func (h *httpObject) ReadRange(ctx context.Context, off, length int64) (io.ReadC
 	}
 
 	if verr := rangeio.ValidateRange(resp.StatusCode, resp.Header.Get("Content-Range"), off, length, h.size); verr != nil {
-		retryAfter := support.ParseRetryAfter(resp.Header.Get("Retry-After"))
-		support.DrainClose(resp.Body)
+		retryAfter := providerkit.ParseRetryAfter(resp.Header.Get("Retry-After"))
+		providerkit.DrainClose(resp.Body)
 		reqErr := h.wrap("read", off, length, resp.StatusCode, verr)
 		reqErr.RetryAfter = retryAfter
 		return nil, reqErr
 	}
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-		support.DrainClose(resp.Body)
+		providerkit.DrainClose(resp.Body)
 		return nil, h.wrap("read", off, length, resp.StatusCode, errContentEncoding)
 	}
 	return resp.Body, nil
@@ -132,7 +132,7 @@ func (h *httpObject) ReadRange(ctx context.Context, off, length int64) (io.ReadC
 func (h *httpObject) do(ctx context.Context, off, length int64, version string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.rawURL, http.NoBody)
 	if err != nil {
-		return nil, support.CleanErr(err)
+		return nil, providerkit.CleanErr(err)
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+length-1))
 	req.Header.Set("User-Agent", userAgent)
@@ -142,7 +142,7 @@ func (h *httpObject) do(ctx context.Context, off, length int64, version string) 
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return nil, support.CleanErr(err)
+		return nil, providerkit.CleanErr(err)
 	}
 	return resp, nil
 }

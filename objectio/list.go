@@ -6,15 +6,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/AlexAslan/streamio/objectio/internal/support"
+	"github.com/AlexAslan/streamio/objectio/providerkit"
 )
 
 // ErrTooManyKeys is returned when a listing matches more objects than the configured cap.
-var ErrTooManyKeys = support.ErrTooManyKeys
+var ErrTooManyKeys = providerkit.ErrTooManyKeys
 
 // Entry is one listed object: its key within the bucket, the URL that opens it, size, version (ETag or
 // generation) and modified time.
-type Entry = support.Entry
+type Entry = providerkit.Entry
 
 // ErrListUnsupported is returned by List for a scheme that has no listing, such as https.
 var ErrListUnsupported = errors.New("objectio: listing is not supported for this scheme")

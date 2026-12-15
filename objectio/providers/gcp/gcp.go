@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
@@ -17,7 +18,7 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/AlexAslan/streamio/objectio"
-	"github.com/AlexAslan/streamio/objectio/internal/support"
+	"github.com/AlexAslan/streamio/objectio/providerkit"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -110,6 +111,12 @@ type gcsObject struct {
 // emulator, is used without credentials and over objectio's own transport, whose idle connections the
 // returned func closes. The SDK owns the transport for real GCS, and its idle connections expire on their own.
 func newGCSClient(ctx context.Context, cfg objectio.Settings) (*storage.Client, func(), error) {
+	// The SDK sends everything to STORAGE_EMULATOR_HOST over plain http when it is set, whatever the options say.
+	if host := os.Getenv("STORAGE_EMULATOR_HOST"); host != "" && !cfg.AllowInsecure &&
+		!strings.HasPrefix(strings.ToLower(host), "https://") {
+		return nil, nil, objectio.ErrInsecure
+	}
+
 	var (
 		opts      []option.ClientOption
 		closeIdle = func() {}
@@ -118,16 +125,19 @@ func newGCSClient(ctx context.Context, cfg objectio.Settings) (*storage.Client, 
 		if strings.HasPrefix(strings.ToLower(cfg.Endpoint), "http://") && !cfg.AllowInsecure {
 			return nil, nil, objectio.ErrInsecure
 		}
-		tr := support.NewTransport(cfg.TLS, cfg.Workers)
+		tr := providerkit.NewTransport(cfg.TLS, cfg.Workers)
 		closeIdle = tr.CloseIdleConnections
 		opts = append(opts,
 			option.WithEndpoint(cfg.Endpoint), option.WithoutAuthentication(),
 			option.WithHTTPClient(&http.Client{Transport: tr}))
 	}
+	if cfg.Anonymous && cfg.Endpoint == "" {
+		opts = append(opts, option.WithoutAuthentication())
+	}
 	client, err := storage.NewClient(ctx, opts...)
 	if err != nil {
 		closeIdle()
-		return nil, nil, fmt.Errorf("objectio: create GCS client: %w", support.CleanErr(err))
+		return nil, nil, fmt.Errorf("objectio: create GCS client: %w", providerkit.CleanErr(err))
 	}
 	return client, func() { _ = client.Close(); closeIdle() }, nil
 }
@@ -135,7 +145,7 @@ func newGCSClient(ctx context.Context, cfg objectio.Settings) (*storage.Client, 
 func openGCS(ctx context.Context, u *url.URL, cfg objectio.Settings) (objectio.Opened, error) {
 	bucket, key := u.Host, strings.TrimPrefix(u.Path, "/")
 	if bucket == "" || key == "" {
-		return objectio.Opened{}, support.ErrInvalidURL
+		return objectio.Opened{}, providerkit.ErrInvalidURL
 	}
 	client, closeClient, err := newGCSClient(ctx, cfg)
 	if err != nil {
@@ -154,7 +164,7 @@ func openGCSWith(ctx context.Context, b gcsBucket, bucket, key string) (objectio
 	o := &gcsObject{bucket: b, key: key, name: rangeio.Redact("gs://" + bucket + "/" + key)}
 
 	type attrs struct{ size, generation int64 }
-	got, err := support.WithRetry(ctx, func() (attrs, error) {
+	got, err := providerkit.WithRetry(ctx, func() (attrs, error) {
 		size, generation, attrErr := b.attrs(ctx, key)
 		if attrErr != nil {
 			return attrs{}, o.wrap("open", 0, 0, attrErr)
@@ -183,7 +193,7 @@ func (o *gcsObject) ReadRange(ctx context.Context, off, length int64) (io.ReadCl
 		return nil, reqErr
 	}
 	if size != o.size {
-		support.DrainClose(body)
+		providerkit.DrainClose(body)
 		return nil, o.wrap("read", off, length, rangeio.ErrVersionChanged)
 	}
 	return body, nil
@@ -192,7 +202,7 @@ func (o *gcsObject) ReadRange(ctx context.Context, off, length int64) (io.ReadCl
 // wrap turns an SDK error into a rangeio.RequestError, using the HTTP status to pick the sentinel so that
 // rangeio retries only what is worth retrying.
 func (o *gcsObject) wrap(op string, off, length int64, err error) *rangeio.RequestError {
-	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: support.CleanErr(err)}
+	reqErr := &rangeio.RequestError{Op: op, Name: o.name, Off: off, Len: length, Err: providerkit.CleanErr(err)}
 	status := 0
 	var apiErr *googleapi.Error
 	switch {
@@ -200,7 +210,7 @@ func (o *gcsObject) wrap(op string, off, length int64, err error) *rangeio.Reque
 		status = http.StatusNotFound
 	case errors.As(err, &apiErr):
 		status = apiErr.Code
-		reqErr.RetryAfter = support.ParseRetryAfter(apiErr.Header.Get("Retry-After"))
+		reqErr.RetryAfter = providerkit.ParseRetryAfter(apiErr.Header.Get("Retry-After"))
 	}
 	reqErr.Status = status
 	if sentinel := rangeio.ErrorForStatus(status); sentinel != nil {
@@ -216,14 +226,14 @@ func (o *gcsObject) wrap(op string, off, length int64, err error) *rangeio.Reque
 func listGCS(ctx context.Context, rest string, cfg objectio.Settings) ([]objectio.Entry, error) {
 	bucket, keyPattern, _ := strings.Cut(rest, "/")
 	if bucket == "" {
-		return nil, support.ErrInvalidURL
+		return nil, providerkit.ErrInvalidURL
 	}
 	client, closeClient, err := newGCSClient(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	defer closeClient()
-	return support.WithURLs(support.WithRetry(ctx, func() ([]objectio.Entry, error) {
-		return support.MatchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.MaxKeys)
+	return providerkit.WithURLs(providerkit.WithRetry(ctx, func() ([]objectio.Entry, error) {
+		return providerkit.MatchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.MaxKeys)
 	}))("gs://" + bucket + "/")
 }

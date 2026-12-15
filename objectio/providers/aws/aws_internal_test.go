@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio/objectio"
-	"github.com/AlexAslan/streamio/objectio/internal/support"
+	"github.com/AlexAslan/streamio/objectio/providerkit"
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
@@ -180,7 +180,7 @@ func TestS3Lister_Paginates(t *testing.T) {
 		f.objects[k] = []byte("x")
 	}
 
-	got, err := support.MatchEntries(t.Context(), s3Lister(f, "bkt"), "logs/*.json", 0)
+	got, err := providerkit.MatchEntries(t.Context(), s3Lister(f, "bkt"), "logs/*.json", 0)
 	require.NoError(t, err)
 	names := make([]string, 0, len(got))
 	for _, e := range got {
@@ -236,4 +236,18 @@ func openObj(ctx context.Context, api s3API, key string, _ objectio.Settings) (*
 		return nil, err
 	}
 	return &object{ReaderAt: ra, info: op.Info}, nil
+}
+
+func TestNewS3Client_RefusesPlainHTTPEndpointFromTheEnvironment(t *testing.T) {
+	t.Setenv("AWS_ENDPOINT_URL", "http://localhost:4566")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ACCESS_KEY_ID", "k")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "s")
+
+	_, _, err := newS3Client(t.Context(), objectio.Settings{})
+	require.ErrorIs(t, err, objectio.ErrInsecure)
+
+	_, closeIdle, err := newS3Client(t.Context(), objectio.Settings{AllowInsecure: true})
+	require.NoError(t, err)
+	closeIdle()
 }
