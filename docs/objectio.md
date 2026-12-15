@@ -184,7 +184,8 @@ flowchart TD
   `WithAnonymous` for a public container.
 - **Public buckets:** `WithAnonymous()` sends no credentials, so a public bucket, container or object is read
   with none configured.
-- **HTTPS:** none. Use a presigned URL; its query string is used for the request and never shown.
+- **HTTPS:** none by default. Use a presigned URL (its query string is used for the request and never shown), or
+  send a header such as an API key or bearer token with `WithHeader`.
 
 Where each store's credentials come from:
 
@@ -214,6 +215,7 @@ flowchart TD
 | `WithAllowInsecure()` | allow `http://` URLs, endpoints and redirects, including `AWS_ENDPOINT_URL` and `STORAGE_EMULATOR_HOST` from the environment |
 | `WithAnonymous()` | read public objects without credentials (s3, gs and azblob) |
 | `WithProviders(...)` | the stores to read from, from `objectio/providers` |
+| `WithHeader(name, value)` | send a header with every request to an `https://` object |
 | `WithMaxKeys(n)` | cap on objects `List` holds (default 100,000) |
 
 An endpoint with user info, a query or a fragment is rejected, because the SDKs would repeat it in
@@ -330,3 +332,15 @@ run against the real services.
 `--path-style` and `--allow-insecure` for S3-compatible services and emulators, and `--anonymous` for public buckets. The format is sniffed from
 the object, and the read reuses what that fetched: a small object costs two requests in all (the probe and one block). Messages show the object by its redacted name,
 so a presigned URL's signature never appears. The release binary is built with `objectio_no_gcs`.
+
+## Headers on https
+
+`WithHeader` adds a header to the probe and to every read of an `https://` object, for a server that wants an
+API key or `Authorization`. Other schemes ignore it.
+
+- **Redirects:** a header is dropped when a redirect leaves the original host, so a credential is never sent to
+  a different server.
+- **Reserved names:** `Range`, `If-Match`, `Host`, `Accept-Encoding`, `User-Agent` and the connection and length
+  headers belong to `objectio` and are refused.
+- **Secrets:** a header's value is never put in an error or a name, and a value with a control character is
+  refused without being quoted.
