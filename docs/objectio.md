@@ -101,8 +101,10 @@ go build -tags objectio_no_gcs,objectio_no_azure ./...
 With a tag, `Open` and `List` on that scheme fail with `objectio.ErrProviderNotBuilt`; `https://` is always
 there. A stripped program that only calls `Open` and `List` is 49.7 MB with everything, 18.0 MB without GCS
 and 10.8 MB without any cloud provider. Savings overlap (shared Google, gRPC and HTTP packages), so they do
-not add up. In a collector those packages are mostly there already: on a minimal collector the receiver
-without `objectio` is 43.1 MB, with every provider 65.9 MB and with `objectio_no_gcs` 48.9 MB.
+not add up. not add up. In the receiver's collector (stripped, 65.1 MB without objects) every provider adds
+23.7 MB, `objectio_no_gcs` 6.1 MB, and with GCS and Azure out 3.7 MB.
+
+
 
 ## Limits
 
