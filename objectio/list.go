@@ -104,17 +104,7 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 	case schemeHTTPS, schemeHTTP:
 		return nil, fmt.Errorf("%w %q", ErrListUnsupported, scheme)
 	case "gs":
-		bucket, keyPattern, _ := strings.Cut(rest, "/")
-		if bucket == "" {
-			return nil, errInvalidURL
-		}
-		client, closeClient, clientErr := newGCSClient(ctx, cfg)
-		if clientErr != nil {
-			return nil, clientErr
-		}
-		defer closeClient()
-		return withURLs(matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys))(
-			"gs://" + bucket + "/")
+		return listGCS(ctx, rest, cfg)
 	case "azblob":
 		ref, ok := splitAzure(rest)
 		if !ok {

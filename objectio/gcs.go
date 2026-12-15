@@ -1,3 +1,5 @@
+//go:build !objectio_no_gcs
+
 package objectio
 
 import (
@@ -187,4 +189,19 @@ func (o *gcsObject) wrap(op string, off, length int64, err error) *rangeio.Reque
 		reqErr.Err = rangeio.ErrRangeUnsupported
 	}
 	return reqErr
+}
+
+// listGCS lists the objects matching a gs:// pattern, given the part after "gs://".
+func listGCS(ctx context.Context, rest string, cfg config) ([]Entry, error) {
+	bucket, keyPattern, _ := strings.Cut(rest, "/")
+	if bucket == "" {
+		return nil, errInvalidURL
+	}
+	client, closeClient, err := newGCSClient(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer closeClient()
+	return withURLs(matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys))(
+		"gs://" + bucket + "/")
 }

@@ -1,3 +1,5 @@
+//go:build !objectio_no_gcs
+
 package objectio
 
 import (

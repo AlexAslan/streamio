@@ -83,6 +83,20 @@ Errors unwrap to the `rangeio` sentinels, so callers do not depend on a provider
   object with one is read unpinned.
 - `ErrUnsupportedScheme`, `ErrInsecure` and `ErrListUnsupported` come from `objectio` itself.
 
+## Build tags
+
+Every provider is built in by default. Google Cloud Storage is the largest (about 17 MB of a collector
+binary), so it can be left out:
+
+```bash
+go build -tags objectio_no_gcs ./...
+```
+
+With the tag, `gs://` URLs fail with `objectio.ErrProviderNotBuilt` at `Open` and `List`, and the Google
+modules are not linked. On a minimal collector (receiver, batch processor, exporter; stripped) the receiver
+without `objectio` is 43.1 MB, with every provider 65.9 MB and with `objectio_no_gcs` 48.9 MB. The S3 and
+Azure providers have no tag yet.
+
 ## Limits
 
 - The probe at open and `List` are not retried (the SDKs' own retries are off so that attempts are not

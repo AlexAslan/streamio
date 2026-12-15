@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && !objectio_no_gcs
 
 package objectio_test
 

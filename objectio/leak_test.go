@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -25,14 +26,19 @@ func TestCloudErrorsNeverLeakSecrets(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 	t.Setenv("AZURE_STORAGE_KEY", base64.StdEncoding.EncodeToString([]byte(leak)))
 
-	providers := []struct {
+	type provider struct {
 		scheme string
 		path   string
 		opts   []objectio.Option
-	}{
+	}
+	providers := []provider{
 		{scheme: "s3", path: "bucket/dir/key.json", opts: []objectio.Option{objectio.WithPathStyle()}},
 		{scheme: "gs", path: "bucket/dir/key.json"},
 		{scheme: "azblob", path: "account/container/dir/key.json"},
+	}
+
+	if !gcsBuilt {
+		providers = slices.DeleteFunc(providers, func(p provider) bool { return p.scheme == "gs" })
 	}
 
 	for _, status := range []int{http.StatusInternalServerError, http.StatusForbidden, http.StatusNotFound, 0} {

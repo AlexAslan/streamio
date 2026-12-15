@@ -14,6 +14,8 @@ import (
 var (
 	// ErrUnsupportedScheme is returned for a URL scheme Open cannot read.
 	ErrUnsupportedScheme = errors.New("objectio: unsupported URL scheme")
+	// ErrProviderNotBuilt is returned for a scheme whose provider was left out of the build with a build tag.
+	ErrProviderNotBuilt = errors.New("objectio: this provider was left out of the build")
 	// ErrInsecure is returned for an http:// URL, or a redirect to one, unless WithAllowInsecure is set.
 	ErrInsecure = errors.New("objectio: refusing a non-https URL")
 
