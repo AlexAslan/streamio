@@ -85,17 +85,24 @@ Errors unwrap to the `rangeio` sentinels, so callers do not depend on a provider
 
 ## Build tags
 
-Every provider is built in by default. Google Cloud Storage is the largest (about 17 MB of a collector
-binary), so it can be left out:
+Every provider is built in by default. Each can be left out with its own tag, which also leaves its SDK
+modules out of the binary:
+
+| Tag | Leaves out | Saves in a standalone program |
+|---|---|---:|
+| `objectio_no_gcs` | `gs://` | 31.7 MB |
+| `objectio_no_s3` | `s3://` | 7.0 MB |
+| `objectio_no_azure` | `azblob://` | 3.6 MB |
 
 ```bash
-go build -tags objectio_no_gcs ./...
+go build -tags objectio_no_gcs,objectio_no_azure ./...
 ```
 
-With the tag, `gs://` URLs fail with `objectio.ErrProviderNotBuilt` at `Open` and `List`, and the Google
-modules are not linked. On a minimal collector (receiver, batch processor, exporter; stripped) the receiver
-without `objectio` is 43.1 MB, with every provider 65.9 MB and with `objectio_no_gcs` 48.9 MB. The S3 and
-Azure providers have no tag yet.
+With a tag, `Open` and `List` on that scheme fail with `objectio.ErrProviderNotBuilt`; `https://` is always
+there. A stripped program that only calls `Open` and `List` is 49.7 MB with everything, 18.0 MB without GCS
+and 10.8 MB without any cloud provider. Savings overlap (shared Google, gRPC and HTTP packages), so they do
+not add up. In a collector those packages are mostly there already: on a minimal collector the receiver
+without `objectio` is 43.1 MB, with every provider 65.9 MB and with `objectio_no_gcs` 48.9 MB.
 
 ## Limits
 

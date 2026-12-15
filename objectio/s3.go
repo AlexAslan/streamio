@@ -1,3 +1,5 @@
+//go:build !objectio_no_s3
+
 package objectio
 
 import (
@@ -178,4 +180,20 @@ func s3Lister(api s3API, bucket string) lister {
 		}
 		return nil
 	}
+}
+
+// listS3 lists the objects of an s3:// pattern; rest is everything after the scheme.
+func listS3(ctx context.Context, rest string, cfg config) ([]Entry, error) {
+	bucket, keyPattern, _ := strings.Cut(rest, "/")
+	if bucket == "" {
+		return nil, errInvalidURL
+	}
+	client, closeIdle, clientErr := newS3Client(ctx, cfg)
+	if clientErr != nil {
+		return nil, clientErr
+	}
+	defer closeIdle()
+	return withURLs(withRetry(ctx, func() ([]Entry, error) {
+		return matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys)
+	}))("s3://" + bucket + "/")
 }

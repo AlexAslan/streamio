@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && !objectio_no_azure
 
 package objectio_test
 

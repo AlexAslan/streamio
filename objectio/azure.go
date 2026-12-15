@@ -1,3 +1,5 @@
+//go:build !objectio_no_azure
+
 package objectio
 
 import (
@@ -251,4 +253,20 @@ func (o *azureObject) wrap(op string, off, length int64, err error) *rangeio.Req
 		}
 	}
 	return reqErr
+}
+
+// listAzure lists the blobs of an azblob:// pattern; rest is everything after the scheme.
+func listAzure(ctx context.Context, rest string, cfg config) ([]Entry, error) {
+	ref, ok := splitAzure(rest)
+	if !ok {
+		return nil, errInvalidURL
+	}
+	client, closeIdle, clientErr := newAzureClient(ref.account, cfg)
+	if clientErr != nil {
+		return nil, clientErr
+	}
+	defer closeIdle()
+	return withURLs(withRetry(ctx, func() ([]Entry, error) {
+		return matchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.maxKeys)
+	}))("azblob://" + ref.account + "/" + ref.container + "/")
 }

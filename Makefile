@@ -57,7 +57,7 @@ workspace: ## Create go.work linking the core and ./objectio, unless one exists.
 
 objectio-test: workspace ## Run the objectio module's unit tests, with and without the optional providers.
 	cd objectio && go test -v ./... -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
-	cd objectio && go test ./... -race -count=1 -shuffle=on -tags objectio_no_gcs -timeout $(DEFAULT_TESTS_TIMEOUT)
+	for t in objectio_no_gcs objectio_no_s3 objectio_no_azure; do cd objectio && go test ./... -race -count=1 -shuffle=on -tags $$t -timeout $(DEFAULT_TESTS_TIMEOUT) || exit 1; cd ..; done
 
 objectio-integration: workspace ## Run objectio against emulators; set FLOCI_S3_ENDPOINT, FLOCI_GCS_ENDPOINT and FLOCI_AZ_ENDPOINT (see the integration tests).
 	cd objectio && go test -tags=integration -race -count=1 ./... -timeout $(DEFAULT_TESTS_TIMEOUT)

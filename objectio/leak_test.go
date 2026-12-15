@@ -37,9 +37,9 @@ func TestCloudErrorsNeverLeakSecrets(t *testing.T) {
 		{scheme: "azblob", path: "account/container/dir/key.json"},
 	}
 
-	if !gcsBuilt {
-		providers = slices.DeleteFunc(providers, func(p provider) bool { return p.scheme == "gs" })
-	}
+	providers = slices.DeleteFunc(providers, func(p provider) bool {
+		return (p.scheme == "s3" && !s3Built) || (p.scheme == "gs" && !gcsBuilt) || (p.scheme == "azblob" && !azureBuilt)
+	})
 
 	for _, status := range []int{http.StatusInternalServerError, http.StatusForbidden, http.StatusNotFound, 0} {
 		for _, p := range providers {

@@ -90,35 +90,13 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 	}
 	switch strings.ToLower(scheme) {
 	case "s3":
-		bucket, keyPattern, _ := strings.Cut(rest, "/")
-		if bucket == "" {
-			return nil, errInvalidURL
-		}
-		client, closeIdle, clientErr := newS3Client(ctx, cfg)
-		if clientErr != nil {
-			return nil, clientErr
-		}
-		defer closeIdle()
-		return withURLs(withRetry(ctx, func() ([]Entry, error) {
-			return matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys)
-		}))("s3://" + bucket + "/")
+		return listS3(ctx, rest, cfg)
 	case schemeHTTPS, schemeHTTP:
 		return nil, fmt.Errorf("%w %q", ErrListUnsupported, scheme)
 	case "gs":
 		return listGCS(ctx, rest, cfg)
 	case "azblob":
-		ref, ok := splitAzure(rest)
-		if !ok {
-			return nil, errInvalidURL
-		}
-		client, closeIdle, clientErr := newAzureClient(ref.account, cfg)
-		if clientErr != nil {
-			return nil, clientErr
-		}
-		defer closeIdle()
-		return withURLs(withRetry(ctx, func() ([]Entry, error) {
-			return matchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.maxKeys)
-		}))("azblob://" + ref.account + "/" + ref.container + "/")
+		return listAzure(ctx, rest, cfg)
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, scheme)
 	}

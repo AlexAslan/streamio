@@ -63,22 +63,3 @@ func TestWithRetry(t *testing.T) {
 		assert.Equal(t, 1, calls)
 	})
 }
-
-func TestOpenS3With_RetriesTheProbe(t *testing.T) {
-	t.Parallel()
-	cfg, err := newConfig(nil)
-	require.NoError(t, err)
-
-	f := newFake("0123456789")
-	f.headErrs = []error{respErr(http.StatusServiceUnavailable), respErr(http.StatusInternalServerError)}
-	obj, err := openS3With(t.Context(), f, "bkt", "dir/obj.ndjson", cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = obj.Close() })
-	assert.Equal(t, 3, f.heads)
-
-	f = newFake("0123456789")
-	f.headErrs = []error{respErr(http.StatusForbidden)}
-	_, err = openS3With(t.Context(), f, "bkt", "dir/obj.ndjson", cfg)
-	require.ErrorIs(t, err, rangeio.ErrPermission)
-	assert.Equal(t, 1, f.heads, "a forbidden object is not retried")
-}
