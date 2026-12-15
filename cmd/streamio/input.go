@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,7 +35,7 @@ func registerRemoteFlags(cmd *cobra.Command, f *remoteFlags) {
 }
 
 func (f *remoteFlags) options() []objectio.Option {
-	var opts []objectio.Option
+	opts := []objectio.Option{objectio.WithProviders(providers()...)}
 	if f.endpoint != "" {
 		opts = append(opts, objectio.WithEndpoint(f.endpoint))
 	}
@@ -76,6 +77,9 @@ func displayName(in string) string {
 // openObject opens an object --in. The caller closes it.
 func openObject(ctx context.Context, in string, f *remoteFlags) (*objectio.Object, error) {
 	obj, err := objectio.Open(ctx, in, f.options()...)
+	if errors.Is(err, objectio.ErrUnsupportedScheme) {
+		return nil, fmt.Errorf("opening %s: %w (this build reads %s)", displayName(in), err, objectSchemes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", displayName(in), err)
 	}
