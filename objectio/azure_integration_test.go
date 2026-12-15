@@ -130,6 +130,7 @@ func TestAzureEmulator(t *testing.T) {
 		entries, lerr := objectio.List(ctx, base+"logs/*.json", opts...)
 		require.NoError(t, lerr)
 		assert.Len(t, entries, 5)
+		assert.Equal(t, base+"logs/0.json", entries[0].URL)
 	})
 
 	t.Run("missing and replaced", func(t *testing.T) {

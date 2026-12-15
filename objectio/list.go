@@ -15,10 +15,12 @@ var ErrTooManyKeys = errors.New("objectio: listing matched too many objects")
 // defaultMaxKeys bounds the entries List holds in memory.
 const defaultMaxKeys = 100_000
 
-// Entry is one listed object: its key within the bucket, size, version (ETag or generation) and modified time.
+// Entry is one listed object: its key within the bucket, the URL that opens it, size, version (ETag or
+// generation) and modified time.
 type Entry struct {
 	ModTime time.Time
 	Name    string
+	URL     string
 	Version string
 	Size    int64
 }
@@ -97,7 +99,8 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 			return nil, clientErr
 		}
 		defer closeIdle()
-		return matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys)
+		return withURLs(matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys))(
+			"s3://" + bucket + "/")
 	case schemeHTTPS, schemeHTTP:
 		return nil, fmt.Errorf("%w %q", ErrListUnsupported, scheme)
 	case "gs":
@@ -110,7 +113,8 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 			return nil, clientErr
 		}
 		defer closeClient()
-		return matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys)
+		return withURLs(matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys))(
+			"gs://" + bucket + "/")
 	case "azblob":
 		ref, ok := splitAzure(rest)
 		if !ok {
@@ -121,8 +125,22 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 			return nil, clientErr
 		}
 		defer closeIdle()
-		return matchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.maxKeys)
+		return withURLs(matchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.maxKeys))(
+			"azblob://" + ref.account + "/" + ref.container + "/")
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, scheme)
+	}
+}
+
+// withURLs fills each entry's URL from base, passing a listing error through.
+func withURLs(entries []Entry, err error) func(base string) ([]Entry, error) {
+	return func(base string) ([]Entry, error) {
+		if err != nil {
+			return nil, err
+		}
+		for i := range entries {
+			entries[i].URL = base + entries[i].Name
+		}
+		return entries, nil
 	}
 }

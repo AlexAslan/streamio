@@ -108,6 +108,7 @@ func TestGCSEmulator(t *testing.T) {
 		entries, lerr := objectio.List(ctx, "gs://"+bucket+"/logs/*.json", opts...)
 		require.NoError(t, lerr)
 		assert.Len(t, entries, 5)
+		assert.Equal(t, "gs://"+bucket+"/logs/0.json", entries[0].URL)
 	})
 
 	t.Run("missing and replaced", func(t *testing.T) {

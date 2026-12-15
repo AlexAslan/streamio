@@ -138,6 +138,7 @@ func TestS3Emulator(t *testing.T) {
 			objectio.WithEndpoint(endpoint), objectio.WithPathStyle(), objectio.WithAllowInsecure())
 		require.NoError(t, lerr)
 		assert.Len(t, entries, 5)
+		assert.Equal(t, "s3://"+bucket+"/logs/0.json", entries[0].URL)
 	})
 
 	t.Run("missing and replaced", func(t *testing.T) {
