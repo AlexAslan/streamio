@@ -99,8 +99,9 @@ Azure providers have no tag yet.
 
 ## Limits
 
-- The probe at open and `List` are not retried (the SDKs' own retries are off so that attempts are not
-  multiplied), so one transient error there fails the call. Reads are retried by `rangeio`.
+- The probe at open and a whole `List` are retried up to three times on a network failure, a timeout, a
+  throttle or a 5xx, with a short growing pause; a missing or forbidden object is not retried. The SDKs' own
+  retries are off so that attempts are not multiplied, and reads are retried by `rangeio`.
 - A compressed object is read whole and spooled, as a local compressed file is.
 - For real GCS the SDK owns its HTTP connections, and idle ones close on their own after about 90 s.
 - The memory the cache can hold (32 MiB per worker by default) is described in [remote.md](remote.md).

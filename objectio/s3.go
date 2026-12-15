@@ -86,9 +86,15 @@ func openS3(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
 func openS3With(ctx context.Context, api s3API, bucket, key string, cfg config) (*Object, error) {
 	o := &s3Object{api: api, bucket: bucket, key: key, name: rangeio.Redact("s3://" + bucket + "/" + key)}
 
-	head, err := api.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	head, err := withRetry(ctx, func() (*s3.HeadObjectOutput, error) {
+		out, headErr := api.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		if headErr != nil {
+			return nil, o.wrap("open", 0, 0, headErr)
+		}
+		return out, nil
+	})
 	if err != nil {
-		return nil, o.wrap("open", 0, 0, err)
+		return nil, err
 	}
 	o.size = aws.ToInt64(head.ContentLength)
 	// S3 ETags are strong, but a weak one cannot be used with If-Match, so it is not pinned.
@@ -155,7 +161,7 @@ func s3Lister(api s3API, bucket string) lister {
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
-				return fmt.Errorf("objectio: list s3://%s: %w", bucket, cleanErr(err))
+				return (&s3Object{name: "s3://" + bucket}).wrap("list", 0, 0, err)
 			}
 			for i := range page.Contents {
 				obj := &page.Contents[i]

@@ -75,7 +75,7 @@ func (c sdkContainer) list(ctx context.Context, prefix string, yield func(Entry)
 	for pager.More() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("objectio: list azblob://%s: %w", c.container, cleanErr(err))
+			return (&azureObject{name: "azblob://" + c.container}).wrap("list", 0, 0, err)
 		}
 		for _, item := range page.Segment.BlobItems {
 			if item == nil || item.Name == nil || item.Properties == nil {
@@ -192,10 +192,21 @@ func openAzure(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
 func openAzureWith(ctx context.Context, c azContainer, where, key string, cfg config) (*Object, error) {
 	o := &azureObject{container: c, key: key, name: rangeio.Redact("azblob://" + where + "/" + key)}
 
-	size, etag, err := c.attrs(ctx, key)
-	if err != nil {
-		return nil, o.wrap("open", 0, 0, err)
+	type attrs struct {
+		etag string
+		size int64
 	}
+	got, err := withRetry(ctx, func() (attrs, error) {
+		size, etag, attrErr := c.attrs(ctx, key)
+		if attrErr != nil {
+			return attrs{}, o.wrap("open", 0, 0, attrErr)
+		}
+		return attrs{etag, size}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	size, etag := got.size, got.etag
 	o.size, o.version = size, etag
 
 	info := rangeio.Info{Name: o.name, Version: etag, Size: size}

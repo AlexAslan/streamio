@@ -31,6 +31,8 @@ type fakeS3 struct {
 	lastIn   *s3.GetObjectInput
 	getErr   error
 	etag     string
+	headErrs []error // returned, in order, before HeadObject succeeds
+	heads    int
 	pageSize int
 	gets     int
 	mu       sync.Mutex
@@ -39,6 +41,15 @@ type fakeS3 struct {
 func (f *fakeS3) HeadObject(
 	_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options),
 ) (*s3.HeadObjectOutput, error) {
+	f.mu.Lock()
+	f.heads++
+	if len(f.headErrs) > 0 {
+		err := f.headErrs[0]
+		f.headErrs = f.headErrs[1:]
+		f.mu.Unlock()
+		return nil, err
+	}
+	f.mu.Unlock()
 	data, ok := f.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, respErr(http.StatusNotFound)

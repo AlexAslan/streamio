@@ -55,7 +55,7 @@ func openHTTP(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
 		rawURL: u.String(),
 		name:   rangeio.Redact(u.String()),
 	}
-	if err := h.probe(ctx); err != nil {
+	if _, err := withRetry(ctx, func() (struct{}, error) { return struct{}{}, h.probe(ctx) }); err != nil {
 		tr.CloseIdleConnections()
 		return nil, err
 	}

@@ -66,7 +66,7 @@ func (b sdkBucket) list(ctx context.Context, prefix string, yield func(Entry) bo
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("objectio: list gs://%s: %w", b.handle.BucketName(), cleanErr(err))
+			return (&gcsObject{name: "gs://" + b.handle.BucketName()}).wrap("list", 0, 0, err)
 		}
 		if a.Name == "" { // a synthetic prefix entry, which only appears when a delimiter is set
 			continue
@@ -135,10 +135,18 @@ func openGCS(ctx context.Context, u *url.URL, cfg config) (*Object, error) {
 func openGCSWith(ctx context.Context, b gcsBucket, bucket, key string, cfg config) (*Object, error) {
 	o := &gcsObject{bucket: b, key: key, name: rangeio.Redact("gs://" + bucket + "/" + key)}
 
-	size, generation, err := b.attrs(ctx, key)
+	type attrs struct{ size, generation int64 }
+	got, err := withRetry(ctx, func() (attrs, error) {
+		size, generation, attrErr := b.attrs(ctx, key)
+		if attrErr != nil {
+			return attrs{}, o.wrap("open", 0, 0, attrErr)
+		}
+		return attrs{size, generation}, nil
+	})
 	if err != nil {
-		return nil, o.wrap("open", 0, 0, err)
+		return nil, err
 	}
+	size, generation := got.size, got.generation
 	o.size, o.generation = size, generation
 
 	info := rangeio.Info{Name: o.name, Version: strconv.FormatInt(generation, 10), Size: size}
@@ -202,6 +210,7 @@ func listGCS(ctx context.Context, rest string, cfg config) ([]Entry, error) {
 		return nil, err
 	}
 	defer closeClient()
-	return withURLs(matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys))(
-		"gs://" + bucket + "/")
+	return withURLs(withRetry(ctx, func() ([]Entry, error) {
+		return matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys)
+	}))("gs://" + bucket + "/")
 }

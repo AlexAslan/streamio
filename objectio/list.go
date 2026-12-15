@@ -99,8 +99,9 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 			return nil, clientErr
 		}
 		defer closeIdle()
-		return withURLs(matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys))(
-			"s3://" + bucket + "/")
+		return withURLs(withRetry(ctx, func() ([]Entry, error) {
+			return matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys)
+		}))("s3://" + bucket + "/")
 	case schemeHTTPS, schemeHTTP:
 		return nil, fmt.Errorf("%w %q", ErrListUnsupported, scheme)
 	case "gs":
@@ -115,8 +116,9 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 			return nil, clientErr
 		}
 		defer closeIdle()
-		return withURLs(matchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.maxKeys))(
-			"azblob://" + ref.account + "/" + ref.container + "/")
+		return withURLs(withRetry(ctx, func() ([]Entry, error) {
+			return matchEntries(ctx, sdkContainer{client, ref.container}.list, ref.key, cfg.maxKeys)
+		}))("azblob://" + ref.account + "/" + ref.container + "/")
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, scheme)
 	}
