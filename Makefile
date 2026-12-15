@@ -15,7 +15,7 @@ GIT_REMOTE ?= $(shell git remote | grep -x upstream || git remote | grep -x orig
 BASE_BRANCH ?= $(shell git remote show $(GIT_REMOTE) 2>/dev/null | sed -n '/HEAD branch/s/.*: //p')
 BASE_REF ?= $(if $(BASE_BRANCH),$(GIT_REMOTE)/$(BASE_BRANCH),upstream/main)
 
-.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check
+.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace objectio-test objectio-lint objectio-licenses-check
 
 help:
 	@echo "Available commands:"
@@ -49,3 +49,17 @@ notices: ## Generate THIRD_PARTY_NOTICES.md (done automatically on release).
 
 licenses-check: ## Fail if any dependency uses a non-permissive license.
 	go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./cmd/streamio --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0
+
+# The objectio module requires the released core, which may not yet contain what it uses, so its targets run
+# in a workspace that points at this checkout. go.work is gitignored; `workspace` creates it when missing.
+workspace: ## Create go.work linking the core and ./objectio, unless one exists.
+	test -f go.work || go work init . ./objectio
+
+objectio-test: workspace ## Run the objectio module's unit tests.
+	cd objectio && go test -v ./... -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
+
+objectio-lint: workspace ## Run linters on the objectio module.
+	cd objectio && $(GOPATH_BIN)/golangci-lint run -v
+
+objectio-licenses-check: workspace ## Fail if any objectio dependency uses a non-permissive license.
+	cd objectio && go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./... --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0
