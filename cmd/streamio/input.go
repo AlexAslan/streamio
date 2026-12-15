@@ -14,6 +14,8 @@ import (
 
 // remoteFlags are the settings for an --in that names an object; they do nothing for a local path.
 type remoteFlags struct {
+	// opened is the object once the run has opened it, so format detection and the read share one open.
+	opened        *objectio.Object
 	endpoint      string
 	region        string
 	pathStyle     bool
@@ -31,7 +33,7 @@ func registerRemoteFlags(cmd *cobra.Command, f *remoteFlags) {
 		"for an object --in: allow a plain http:// URL or endpoint")
 }
 
-func (f remoteFlags) options() []objectio.Option {
+func (f *remoteFlags) options() []objectio.Option {
 	var opts []objectio.Option
 	if f.endpoint != "" {
 		opts = append(opts, objectio.WithEndpoint(f.endpoint))
@@ -72,7 +74,7 @@ func displayName(in string) string {
 }
 
 // openObject opens an object --in. The caller closes it.
-func openObject(ctx context.Context, in string, f remoteFlags) (*objectio.Object, error) {
+func openObject(ctx context.Context, in string, f *remoteFlags) (*objectio.Object, error) {
 	obj, err := objectio.Open(ctx, in, f.options()...)
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", displayName(in), err)
@@ -80,16 +82,33 @@ func openObject(ctx context.Context, in string, f remoteFlags) (*objectio.Object
 	return obj, nil
 }
 
-// detectInputFormat sniffs the format of a local file or an object.
-func detectInputFormat(ctx context.Context, in string, f remoteFlags) (streamio.Format, error) {
+// openInput opens flags' object --in once for the whole run, unless --in is a local file. The caller closes the
+// returned func.
+func (f *remoteFlags) openInput(ctx context.Context, in string) (func(), error) {
 	if !isObjectURL(in) {
-		return detectFileFormat(in)
+		return func() {}, nil
 	}
 	obj, err := openObject(ctx, in, f)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer obj.Close()
+	f.opened = obj
+	return func() { obj.Close() }, nil
+}
+
+// detectInputFormat sniffs the format of a local file or an object.
+func detectInputFormat(ctx context.Context, in string, f *remoteFlags) (streamio.Format, error) {
+	if !isObjectURL(in) {
+		return detectFileFormat(in)
+	}
+	obj := f.opened
+	if obj == nil {
+		var err error
+		if obj, err = openObject(ctx, in, f); err != nil {
+			return "", err
+		}
+		defer obj.Close()
+	}
 	format, err := streamio.DetectFormat(obj.Source())
 	if err != nil {
 		return "", fmt.Errorf("detecting the format of %s: %w", displayName(in), err)

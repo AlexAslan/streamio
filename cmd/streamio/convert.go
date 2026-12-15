@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/AlexAslan/streamio"
-	"github.com/AlexAslan/streamio/objectio"
 )
 
 // errUnknownFormat is returned when --in-format or --out-format names an unsupported format.
@@ -288,7 +287,7 @@ func buildConvertOptions(flags convertFlags, outFormat streamio.Format) ([]strea
 	// from --in's contents the same way ProcessFile itself would.
 	effectiveInFormat := inFormat
 	if effectiveInFormat == "" {
-		detected, err := detectInputFormat(context.Background(), flags.in, flags.remote)
+		detected, err := detectInputFormat(context.Background(), flags.in, &flags.remote)
 		if err != nil {
 			return nil, err
 		}
@@ -346,6 +345,12 @@ func runConvert(ctx context.Context, flags convertFlags, outFormatFlag string) (
 		return fmt.Errorf("--out-format: %w", err)
 	}
 
+	closeIn, err := flags.remote.openInput(ctx, flags.in)
+	if err != nil {
+		return err
+	}
+	defer closeIn()
+
 	opts, err := buildConvertOptions(flags, outFormat)
 	if err != nil {
 		return err
@@ -373,12 +378,7 @@ func runConvert(ctx context.Context, flags convertFlags, outFormatFlag string) (
 	}
 
 	var result streamio.Result
-	if isObjectURL(flags.in) {
-		var obj *objectio.Object
-		if obj, err = openObject(ctx, flags.in, flags.remote); err != nil {
-			return err
-		}
-		defer obj.Close()
+	if obj := flags.remote.opened; obj != nil {
 		result, err = streamio.ProcessReaderAt(ctx, obj.Source(), handler, opts...)
 	} else {
 		result, err = streamio.ProcessFile(ctx, flags.in, handler, opts...)

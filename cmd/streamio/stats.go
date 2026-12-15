@@ -17,7 +17,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/AlexAslan/streamio"
-	"github.com/AlexAslan/streamio/objectio"
 )
 
 // Defaults for stats' display flags, and its table's column padding.
@@ -142,7 +141,7 @@ func buildStatsOptions(flags statsFlags) ([]streamio.Option, error) {
 		}
 	} else {
 		// Sniffed from the contents, like convert, so CSV options apply to a mislabeled file too.
-		detected, err := detectInputFormat(context.Background(), flags.in, flags.remote)
+		detected, err := detectInputFormat(context.Background(), flags.in, &flags.remote)
 		if err != nil {
 			return nil, err
 		}
@@ -211,6 +210,12 @@ func runStats(ctx context.Context, w io.Writer, flags statsFlags) error {
 		return fmt.Errorf("--output: %w: %q", errUnknownStatsOutput, flags.output)
 	}
 
+	closeIn, err := flags.remote.openInput(ctx, flags.in)
+	if err != nil {
+		return err
+	}
+	defer closeIn()
+
 	opts, err := buildStatsOptions(flags)
 	if err != nil {
 		return err
@@ -223,12 +228,7 @@ func runStats(ctx context.Context, w io.Writer, flags statsFlags) error {
 	}
 
 	var prof streamio.Profile
-	if isObjectURL(flags.in) {
-		var obj *objectio.Object
-		if obj, err = openObject(ctx, flags.in, flags.remote); err != nil {
-			return err
-		}
-		defer obj.Close()
+	if obj := flags.remote.opened; obj != nil {
 		prof, err = streamio.ProfileReaderAt(ctx, obj.Source(), opts...)
 	} else {
 		prof, err = streamio.ProfileFile(ctx, flags.in, opts...)

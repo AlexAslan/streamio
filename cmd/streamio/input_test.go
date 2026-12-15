@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -114,5 +115,29 @@ func TestRunConvert_RefusesPlainHTTPUnlessAllowed(t *testing.T) {
 		if data, _ := os.ReadFile(out); len(data) > 0 {
 			t.Errorf("output was written despite the refusal")
 		}
+	}
+}
+
+// TestRunConvert_OpensAnObjectOnce checks the open probe, a one-byte range, is sent once even though the
+// format is detected before the read.
+func TestRunConvert_OpensAnObjectOnce(t *testing.T) {
+	var probes atomic.Int32
+	inner := objectServer(t, ndjsonBody(10))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			probes.Add(1)
+		}
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	err := runConvert(context.Background(), convertFlags{
+		in: srv.URL + "/logs.ndjson", out: filepath.Join(t.TempDir(), "out.json"), remote: remoteFlags{allowInsecure: true},
+	}, "json")
+	if err != nil {
+		t.Fatalf("runConvert: %v", err)
+	}
+	if got := probes.Load(); got != 1 {
+		t.Errorf("the object was opened %d times, want 1", got)
 	}
 }
