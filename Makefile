@@ -58,7 +58,7 @@ workspace: ## Create go.work linking the core and ./objectio, unless one exists.
 objectio-test: workspace ## Run the objectio module's unit tests.
 	cd objectio && go test -v ./... -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
 
-objectio-integration: workspace ## Run objectio against emulators; set FLOCI_S3_ENDPOINT (docker run -p 4566:4566 floci/floci).
+objectio-integration: workspace ## Run objectio against emulators; set FLOCI_S3_ENDPOINT and FLOCI_GCS_ENDPOINT (see the integration tests).
 	cd objectio && go test -tags=integration -race -count=1 ./... -timeout $(DEFAULT_TESTS_TIMEOUT)
 
 objectio-lint: workspace ## Run linters on the objectio module.

@@ -47,7 +47,9 @@ func Open(ctx context.Context, rawURL string, opts ...Option) (*Object, error) {
 		return openHTTP(ctx, u, cfg)
 	case "s3":
 		return openS3(ctx, u, cfg)
-	case "gs", "azblob":
+	case "gs":
+		return openGCS(ctx, u, cfg)
+	case "azblob":
 		return nil, fmt.Errorf("%w %q: not implemented yet", ErrUnsupportedScheme, u.Scheme)
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, u.Scheme)

@@ -100,7 +100,18 @@ func List(ctx context.Context, pattern string, opts ...Option) ([]Entry, error) 
 		return matchEntries(ctx, s3Lister(client, bucket), keyPattern, cfg.maxKeys)
 	case "https", schemeHTTP:
 		return nil, fmt.Errorf("%w %q", ErrListUnsupported, scheme)
-	case "gs", "azblob":
+	case "gs":
+		bucket, keyPattern, _ := strings.Cut(rest, "/")
+		if bucket == "" {
+			return nil, errInvalidURL
+		}
+		client, closeClient, clientErr := newGCSClient(ctx, cfg)
+		if clientErr != nil {
+			return nil, clientErr
+		}
+		defer closeClient()
+		return matchEntries(ctx, sdkBucket{client.Bucket(bucket)}.list, keyPattern, cfg.maxKeys)
+	case "azblob":
 		return nil, fmt.Errorf("%w %q: not implemented yet", ErrUnsupportedScheme, scheme)
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupportedScheme, scheme)

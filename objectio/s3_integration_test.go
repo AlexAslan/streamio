@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -52,7 +53,7 @@ func TestS3Emulator(t *testing.T) {
 	endpoint := s3Endpoint(t)
 	ctx := t.Context()
 	client := newSDKClient(ctx, t, endpoint)
-	const bucket = "probe"
+	bucket := fmt.Sprintf("probe-%d", time.Now().UnixNano()) // the emulator keeps state between runs
 
 	_, err := client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)})
 	require.NoError(t, err, "create bucket")
