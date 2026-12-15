@@ -141,3 +141,12 @@ func TestRunConvert_OpensAnObjectOnce(t *testing.T) {
 		t.Errorf("the object was opened %d times, want 1", got)
 	}
 }
+
+func TestRemoteFlags_AnonymousIsPassedOn(t *testing.T) {
+	t.Parallel()
+	with := (&remoteFlags{anonymous: true}).options()
+	without := (&remoteFlags{}).options()
+	if len(with) != len(without)+1 {
+		t.Fatalf("--anonymous should add one option: got %d, want %d", len(with), len(without)+1)
+	}
+}

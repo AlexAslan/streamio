@@ -21,6 +21,7 @@ type remoteFlags struct {
 	region        string
 	pathStyle     bool
 	allowInsecure bool
+	anonymous     bool
 }
 
 // registerRemoteFlags adds the flags that apply when --in is an s3://, gs://, azblob:// or https:// URL.
@@ -32,6 +33,8 @@ func registerRemoteFlags(cmd *cobra.Command, f *remoteFlags) {
 		"for an s3:// --in: address the bucket as host/bucket/key, as most S3-compatible services need")
 	cmd.Flags().BoolVar(&f.allowInsecure, "allow-insecure", false,
 		"for an object --in: allow a plain http:// URL or endpoint")
+	cmd.Flags().BoolVar(&f.anonymous, "anonymous", false,
+		"for an s3://, gs:// or azblob:// --in: send no credentials, to read a public bucket")
 }
 
 func (f *remoteFlags) options() []objectio.Option {
@@ -47,6 +50,9 @@ func (f *remoteFlags) options() []objectio.Option {
 	}
 	if f.allowInsecure {
 		opts = append(opts, objectio.WithAllowInsecure())
+	}
+	if f.anonymous {
+		opts = append(opts, objectio.WithAnonymous())
 	}
 	return opts
 }
