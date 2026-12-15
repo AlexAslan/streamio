@@ -323,3 +323,10 @@ make objectio-integration
 CI runs the same tests against images pinned by digest. The emulators accepted ranged reads, version
 conditions and prefix listing in every case we tried, but they are young and are not a substitute for a
 run against the real services.
+
+## In the CLI
+
+`streamio convert` and `streamio stats` accept an object URL for `--in`, with `--endpoint`, `--region`,
+`--path-style` and `--allow-insecure` for S3-compatible services and emulators. The format is sniffed from
+the object, which costs a few extra requests before the read. Messages show the object by its redacted name,
+so a presigned URL's signature never appears. The release binary is built with `objectio_no_gcs`.

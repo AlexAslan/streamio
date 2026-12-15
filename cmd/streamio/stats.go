@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/AlexAslan/streamio"
+	"github.com/AlexAslan/streamio/objectio"
 )
 
 // Defaults for stats' display flags, and its table's column padding.
@@ -39,6 +40,7 @@ var errUnknownStatsOutput = errors.New("unknown output: want table or json")
 
 // statsFlags holds the stats subcommand's flag values.
 type statsFlags struct {
+	remote        remoteFlags
 	in            string
 	inFormat      string
 	inCompression string
@@ -91,7 +93,7 @@ chunks per worker (1 MiB to 32 MiB each), so a small file still uses every worke
 		},
 	}
 
-	cmd.Flags().StringVar(&flags.in, "in", "", "input file path (required)")
+	cmd.Flags().StringVar(&flags.in, "in", "", "input file path or object URL (required)")
 	cmd.Flags().StringVar(&flags.inFormat, "in-format", "", "override input format detection: json|parquet|csv|tsv|arrow")
 	cmd.Flags().StringVar(&flags.inCompression, "in-compression", "", inCompressionHelp)
 	cmd.Flags().StringVar(&flags.output, "output", outputTable, "output rendering: table|json")
@@ -117,6 +119,7 @@ chunks per worker (1 MiB to 32 MiB each), so a small file still uses every worke
 	cmd.Flags().IntVar(&flags.maxRowErrors, "max-row-errors", 0,
 		"rows allowed to fail and be skipped before the run fails (0 = fail on the first)")
 
+	registerRemoteFlags(cmd, &flags.remote)
 	registerWhereFlags(cmd, &flags.where)
 
 	if err := cmd.MarkFlagRequired("in"); err != nil {
@@ -139,7 +142,7 @@ func buildStatsOptions(flags statsFlags) ([]streamio.Option, error) {
 		}
 	} else {
 		// Sniffed from the contents, like convert, so CSV options apply to a mislabeled file too.
-		detected, err := detectFileFormat(flags.in)
+		detected, err := detectInputFormat(context.Background(), flags.in, flags.remote)
 		if err != nil {
 			return nil, err
 		}
@@ -219,7 +222,17 @@ func runStats(ctx context.Context, w io.Writer, flags statsFlags) error {
 		opts = append(opts, streamio.WithProfileProgress(printer.report))
 	}
 
-	prof, err := streamio.ProfileFile(ctx, flags.in, opts...)
+	var prof streamio.Profile
+	if isObjectURL(flags.in) {
+		var obj *objectio.Object
+		if obj, err = openObject(ctx, flags.in, flags.remote); err != nil {
+			return err
+		}
+		defer obj.Close()
+		prof, err = streamio.ProfileReaderAt(ctx, obj.Source(), opts...)
+	} else {
+		prof, err = streamio.ProfileFile(ctx, flags.in, opts...)
+	}
 	if err != nil {
 		var tooMany *streamio.TooManyRowErrorsError
 		if errors.As(err, &tooMany) {
@@ -227,7 +240,7 @@ func runStats(ctx context.Context, w io.Writer, flags statsFlags) error {
 				fmt.Fprintf(os.Stderr, "row error %d/%d: %v\n", i+1, len(tooMany.Errors), rowErr)
 			}
 		}
-		return fmt.Errorf("profiling %s: %w", flags.in, err)
+		return fmt.Errorf("profiling %s: %w", displayName(flags.in), err)
 	}
 
 	warnWhere(os.Stderr, flags.where.expr, 0, prof.UnseenColumns)
@@ -240,7 +253,7 @@ func runStats(ctx context.Context, w io.Writer, flags statsFlags) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(jsonSafe(prof))
 	}
-	return renderStatsTable(w, flags.in, prof, flags.maxValueWidth)
+	return renderStatsTable(w, displayName(flags.in), prof, flags.maxValueWidth)
 }
 
 // missingColumns returns the requested --columns that produced no attribute in prof.

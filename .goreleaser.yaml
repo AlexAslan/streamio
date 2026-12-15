@@ -7,7 +7,10 @@ before:
 
 builds:
   - id: streamio
-    main: ./cmd/streamio
+    dir: cmd/streamio
+    main: .
+    flags:
+      - -tags=objectio_no_gcs
     binary: streamio
     env:
       - CGO_ENABLED=0

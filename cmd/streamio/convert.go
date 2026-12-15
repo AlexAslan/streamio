@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/AlexAslan/streamio"
+	"github.com/AlexAslan/streamio/objectio"
 )
 
 // errUnknownFormat is returned when --in-format or --out-format names an unsupported format.
@@ -37,6 +38,7 @@ var errNegativeMaxRowErrors = errors.New("--max-row-errors must not be negative"
 // convertFlags holds the convert subcommand's flag values. outFormat is passed alongside these
 // rather than folded in, since runConvert needs it before the rest are turned into options.
 type convertFlags struct {
+	remote         remoteFlags
 	out            string
 	inFormat       string
 	inCompression  string
@@ -97,7 +99,7 @@ Parquet decode error always fail the run regardless of --max-row-errors.`,
 		},
 	}
 
-	cmd.Flags().StringVar(&flags.in, "in", "", "input file path (required)")
+	cmd.Flags().StringVar(&flags.in, "in", "", "input file path or object URL (required)")
 	cmd.Flags().StringVar(&flags.out, "out", "", "output file path (required)")
 	cmd.Flags().StringVar(&outFormat, "out-format", "json", "output format: json|parquet|csv|tsv|arrow")
 	cmd.Flags().StringVar(&flags.inFormat, "in-format", "", "override input format detection: json|parquet|csv|tsv|arrow")
@@ -118,6 +120,7 @@ Parquet decode error always fail the run regardless of --max-row-errors.`,
 	cmd.Flags().IntVar(&flags.maxRowErrors, "max-row-errors", 0,
 		"rows allowed to fail and be skipped before the run fails (0 = fail on the first)")
 
+	registerRemoteFlags(cmd, &flags.remote)
 	registerWhereFlags(cmd, &flags.where)
 
 	for _, name := range []string{"in", "out"} {
@@ -285,7 +288,7 @@ func buildConvertOptions(flags convertFlags, outFormat streamio.Format) ([]strea
 	// from --in's contents the same way ProcessFile itself would.
 	effectiveInFormat := inFormat
 	if effectiveInFormat == "" {
-		detected, err := detectFileFormat(flags.in)
+		detected, err := detectInputFormat(context.Background(), flags.in, flags.remote)
 		if err != nil {
 			return nil, err
 		}
@@ -370,7 +373,16 @@ func runConvert(ctx context.Context, flags convertFlags, outFormatFlag string) (
 	}
 
 	var result streamio.Result
-	result, err = streamio.ProcessFile(ctx, flags.in, handler, opts...)
+	if isObjectURL(flags.in) {
+		var obj *objectio.Object
+		if obj, err = openObject(ctx, flags.in, flags.remote); err != nil {
+			return err
+		}
+		defer obj.Close()
+		result, err = streamio.ProcessReaderAt(ctx, obj.Source(), handler, opts...)
+	} else {
+		result, err = streamio.ProcessFile(ctx, flags.in, handler, opts...)
+	}
 	// Reported whether or not the run succeeded: a failure may be a --where-strict error, and the
 	// other warnings still say why rows went missing.
 	warnWhere(os.Stderr, flags.where.expr, result.Stats.PredicateMisses, result.Stats.UnseenColumns)
@@ -379,7 +391,7 @@ func runConvert(ctx context.Context, flags convertFlags, outFormatFlag string) (
 			return fmt.Errorf(
 				"converting %s to %s: %w (this input has more rows than --batch-size × 32,767 "+
 					"row groups can hold; pass a larger --batch-size)",
-				flags.in, flags.out, err)
+				displayName(flags.in), flags.out, err)
 		}
 		var tooMany *streamio.TooManyRowErrorsError
 		if errors.As(err, &tooMany) {
@@ -387,7 +399,7 @@ func runConvert(ctx context.Context, flags convertFlags, outFormatFlag string) (
 				fmt.Fprintf(os.Stderr, "row error %d/%d: %v\n", i+1, len(tooMany.Errors), rowErr)
 			}
 		}
-		return fmt.Errorf("converting %s to %s: %w", flags.in, flags.out, err)
+		return fmt.Errorf("converting %s to %s: %w", displayName(flags.in), flags.out, err)
 	}
 
 	if result.Stats.RowsSkipped > 0 {

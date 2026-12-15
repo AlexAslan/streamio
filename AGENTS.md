@@ -24,12 +24,16 @@ non-trivial changes — it documents *why* the code is shaped the way it is, not
   (`Batch`, `Column`); public (experimental) so custom pipeline stages and consumers can use them.
 - `internal/formatio` — the generic cross-format seam (`RecordDecoder`/`RecordEncoder` interfaces).
 - `internal/options` — functional options, config, transforms.
-- `cmd/streamio/` — the `streamio` CLI (cobra-based).
+- `cmd/streamio/` — the `streamio` CLI (cobra-based). Its own Go module (`cmd/streamio/v*` tags), because it imports
+  `objectio`; not part of `./...`. See the `cli-*` make targets.
 
 ## Build / test / lint
 
 ```bash
-make build              # go build -o build/streamio ./cmd/streamio
+make build              # build/streamio, via the go.work that `make workspace` creates
+make cli-test           # CLI module: tests (creates an uncommitted go.work if missing)
+make cli-lint           # CLI module: golangci-lint
+make cli-licenses-check # CLI module: dependency licences
 make test               # go test -race -covermode=atomic -shuffle=on ./...
 make lint                # golangci-lint run
 make lint-fix            # golangci-lint run --fix

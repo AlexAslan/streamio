@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: gomod
+    directory: /cmd/streamio
+    schedule:
+      interval: weekly
   # The cloud SDKs release often, so objectio's updates arrive monthly and as one pull request.
   - package-ecosystem: gomod
     directory: /objectio

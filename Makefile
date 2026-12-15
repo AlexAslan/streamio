@@ -15,14 +15,14 @@ GIT_REMOTE ?= $(shell git remote | grep -x upstream || git remote | grep -x orig
 BASE_BRANCH ?= $(shell git remote show $(GIT_REMOTE) 2>/dev/null | sed -n '/HEAD branch/s/.*: //p')
 BASE_REF ?= $(if $(BASE_BRANCH),$(GIT_REMOTE)/$(BASE_BRANCH),upstream/main)
 
-.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace objectio-test objectio-integration objectio-lint objectio-licenses-check
+.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace cli-test cli-lint cli-licenses-check objectio-test objectio-integration objectio-lint objectio-licenses-check
 
 help:
 	@echo "Available commands:"
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s : %s\n", $$1, $$2}'
 
-build: ## Build the streamio CLI for the host OS/arch.
-	go build -o build/streamio ./cmd/streamio
+build: workspace ## Build the streamio CLI for the host OS/arch, without Google Cloud Storage as the releases are.
+	cd cmd/streamio && go build -tags objectio_no_gcs -o ../../build/streamio .
 
 test: ## Run unit tests.
 	go test -v `go list $(PKG)` -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
@@ -48,12 +48,12 @@ notices: ## Generate THIRD_PARTY_NOTICES.md (done automatically on release).
 	scripts/third-party-notices.sh
 
 licenses-check: ## Fail if any dependency uses a non-permissive license.
-	go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./cmd/streamio --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0
+	go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./... --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0
 
 # The objectio module requires the released core, which may not yet contain what it uses, so its targets run
 # in a workspace that points at this checkout. go.work is gitignored; `workspace` creates it when missing.
-workspace: ## Create go.work linking the core and ./objectio, unless one exists.
-	test -f go.work || go work init . ./objectio
+workspace: ## Create go.work linking the core, ./cmd/streamio and ./objectio, unless one exists.
+	test -f go.work || go work init . ./cmd/streamio ./objectio
 
 objectio-test: workspace ## Run the objectio module's unit tests.
 	cd objectio && go test -v ./... -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
@@ -66,3 +66,12 @@ objectio-lint: workspace ## Run linters on the objectio module.
 
 objectio-licenses-check: workspace ## Fail if any objectio dependency uses a non-permissive license.
 	cd objectio && go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./... --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0
+
+cli-test: workspace ## Run the CLI module's unit tests.
+	cd cmd/streamio && go test ./... -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
+
+cli-lint: workspace ## Run linters on the CLI module.
+	cd cmd/streamio && $(GOPATH_BIN)/golangci-lint run -v
+
+cli-licenses-check: workspace ## Fail if any dependency of the CLI uses a non-permissive license.
+	cd cmd/streamio && go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check . --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0

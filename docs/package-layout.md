@@ -4,8 +4,9 @@
 streamio/
 ├── api.go                public types/options: Format, Result, Stats, DocumentHandler, transforms
 ├── streamio.go    ProcessFile: compares requested vs. native format, picks a route
-├── cmd/streamio/         standalone `streamio convert` CLI, its own `package main`; drives
-│                         ProcessFile directly through the public api.go surface
+├── cmd/streamio/         standalone `streamio` CLI, its own module and `package main`; drives
+│                         ProcessFile and ProcessReaderAt through the public api.go surface, and opens
+│                         object URLs with objectio
 └── internal/
     ├── options/
     │   ├── opts.go        Config (RunConfig/NDJSONConfig/ParquetConfig/CSVConfig sub-structs),

@@ -22,6 +22,11 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The CLI is its own module that requires released versions of the core and objectio, so the binary is built
+      # in a workspace that points at this tag's source instead.
+      - name: Link the modules
+        run: go work init . ./cmd/streamio ./objectio
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
