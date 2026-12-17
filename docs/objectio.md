@@ -306,7 +306,8 @@ are refused.
 - The probe at open and a whole `List` are retried up to three times on a network failure, a timeout, a
   throttle or a 5xx, with a short growing pause; a missing or forbidden object is not retried. The SDKs' own
   retries are off so that attempts are not multiplied, and reads are retried by `rangeio`.
-- A compressed object is read whole and spooled, as a local compressed file is.
+- A compressed object is read whole and spooled, as a local compressed file is. Streaming it instead is tracked in
+  [#60](https://github.com/AlexAslan/streamio/issues/60).
 - For real GCS the SDK owns its HTTP connections, and idle ones close on their own after about 90 s.
 - The memory the cache can hold (32 MiB per worker by default) is described in [remote.md](remote.md).
 
@@ -329,9 +330,13 @@ run against the real services.
 ## In the CLI
 
 `streamio convert` and `streamio stats` accept an object URL for `--in`, with `--endpoint`, `--region`,
-`--path-style` and `--allow-insecure` for S3-compatible services and emulators, and `--anonymous` for public buckets. The format is sniffed from
-the object, and the read reuses what that fetched: a small object costs two requests in all (the probe and one block). Messages show the object by its redacted name,
-so a presigned URL's signature never appears. The release binary is built with `objectio_no_gcs`.
+`--path-style` and `--allow-insecure` for S3-compatible services and emulators, `--anonymous` for public
+buckets, and `--header-env NAME=ENVVAR` (repeatable) to send a header to an `https://` object, with the value read
+from an environment variable so it is never on the command line. These flags are refused for a local `--in`.
+
+The format is sniffed from the object, and the read reuses what that fetched: a small object costs two requests in
+all (the probe and one block). Messages show the object by its redacted name, so a presigned URL's signature never
+appears. The release binary is built with `objectio_no_gcs`, so `gs://` needs a build without that tag.
 
 ## Headers on https
 
