@@ -98,6 +98,7 @@ See [Configuration](docs/configuration.md) for the full `streamio.Option` refere
 - [Configuration](docs/configuration.md) — `streamio.Option` reference and non-file-path input.
 - [Benchmarks](docs/benchmarks.md) — measured throughput and memory across every format pair.
 - [Remote objects](docs/remote.md) — `rangeio`, an `io.ReaderAt` over byte-range fetches (experimental).
+- [Object storage](docs/objectio.md) — `objectio`, opening `s3://`, `gs://`, `azblob://` and `https://` objects (experimental, separate module).
 - [Package layout](docs/package-layout.md) — where everything lives.
 
 ## Contributing

@@ -17,6 +17,9 @@ non-trivial changes — it documents *why* the code is shaped the way it is, not
 - `internal/csvio` — CSV and TSV decode/encode, raw source (one package, delimiter-parameterized).
 - `rangeio` — range-coalescing, caching `io.ReaderAt` for objects fetched by byte range (experimental; no
   cloud dependencies, does not import the root package).
+- `objectio` — separate Go module (own `go.mod`, `objectio/v*` tags): opens remote objects (https today) as
+  `rangeio` readers. Not part of `./...`; see the `objectio-*` make targets below. Each store is its own
+  package under `objectio/providers/{aws,gcp,azure}`, passed to `Open` with `WithProviders` (no `init`, no tags).
 - `record` — canonical format-neutral row type (`Record`, `Field`, `Value`) and its column-wise sibling
   (`Batch`, `Column`); public (experimental) so custom pipeline stages and consumers can use them.
 - `internal/formatio` — the generic cross-format seam (`RecordDecoder`/`RecordEncoder` interfaces).
@@ -32,6 +35,9 @@ make lint                # golangci-lint run
 make lint-fix            # golangci-lint run --fix
 make fmt                 # golangci-lint fmt (goimports + gofumpt)
 make lint-new-issues      # lint only issues new vs. base branch
+make objectio-test        # objectio module: tests (creates an uncommitted go.work if missing)
+make objectio-lint        # objectio module: golangci-lint
+make objectio-licenses-check  # objectio module: dependency licences
 ```
 
 Run `make fmt` and `make lint` before considering a change done — `.golangci.yml` enables a large,

@@ -4,6 +4,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The cloud SDKs release often, so objectio's updates arrive monthly and as one pull request.
+  - package-ecosystem: gomod
+    directory: /objectio
+    schedule:
+      interval: monthly
+    groups:
+      objectio-dependencies:
+        patterns:
+          - "*"
   - package-ecosystem: github-actions
     directory: /
     schedule:

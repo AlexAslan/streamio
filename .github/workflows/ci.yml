@@ -75,3 +75,113 @@ jobs:
 
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+  # The objectio module has its own go.mod, so none of the jobs above build it. Its jobs run in a workspace
+  # that links it to this checkout of the core (see `make workspace`).
+  objectio-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Pinned like the lint job above, for the same golangci-lint reason.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.1"
+
+      - name: Install golangci-lint
+        run: make deps-setup-lint
+
+      - name: Lint
+        run: make objectio-lint
+
+  objectio-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: make objectio-test
+
+  # Runs objectio against the floci emulators. Images are pinned by digest: the emulators are young and
+  # a new release could change behaviour under the tests.
+  objectio-integration:
+    runs-on: ubuntu-latest
+    services:
+      s3:
+        image: floci/floci@sha256:a1e100040c3930a17ac3cf475a26688bd9c11b87ddfed37a3064259312338687 # 2.7.0
+        ports:
+          - 4566:4566
+      gcs:
+        image: floci/floci-gcp@sha256:30ebee6fd89537e7be300a2d0111549c6c8a8bae5a3284ec95397db700d1f760 # 0.14.0
+        ports:
+          - 4588:4588
+      azure:
+        image: floci/floci-az@sha256:2fd1b14fb921e5039c81cb4faa1ae6d8c2cb4610c32ac1defc5f3cee8a394cfe # 0.18.0
+        ports:
+          - 4577:4577
+    env:
+      FLOCI_S3_ENDPOINT: http://localhost:4566
+      FLOCI_GCS_ENDPOINT: http://localhost:4588/storage/v1/
+      FLOCI_AZ_ENDPOINT: http://localhost:4577/devstoreaccount1
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Wait for the emulators
+        run: |
+          for port in 4566 4588 4577; do
+            for _ in $(seq 30); do
+              curl -s -o /dev/null "http://localhost:$port/" && break
+              sleep 1
+            done
+            curl -s -o /dev/null "http://localhost:$port/" || { echo "emulator on $port did not start"; exit 1; }
+          done
+
+      - name: Integration tests
+        run: make objectio-integration
+
+  objectio-licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check dependency licenses
+        run: make objectio-licenses-check
+
+  objectio-vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Link the module to this checkout
+        run: make workspace
+
+      - name: Run govulncheck
+        working-directory: objectio
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
