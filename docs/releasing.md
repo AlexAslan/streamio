@@ -1,16 +1,20 @@
 # Releasing the modules
 
-The repository holds four Go modules that release separately: the core (`v*` tags), `objectio`
-(`objectio/v*`), the CLI (`cmd/streamio/v*`) and, in its own repository, the OpenTelemetry receiver. `objectio` and the CLI require released versions (core v0.1.0, `objectio/v0.0.1`) and build without a workspace; CI
-checks that each is tidy.
+The repository holds three Go modules that release separately: the core (`v*` tags), `objectio` (`objectio/v*`)
+and the CLI (`cmd/streamio/v*`). The OpenTelemetry receiver is in its own repository. `objectio` and the CLI require
+released versions of the modules below them and build without a workspace; CI checks that each is tidy.
 
 The CLI's `go.mod` must require a core release that no longer contains `cmd/streamio/` (v0.1.0 and later), or
 `go mod tidy` fails with an ambiguous import. So the order matters:
 
-1. Done: the core is tagged `v0.1.0`.
-2. Done: `objectio` requires it, and `objectio/v0.0.1` is tagged.
-3. Done in the pull request that adds this note: the CLI requires both and is tidy. Tag `cmd/streamio/v0.1.0`.
-4. Bump the receiver's `go.mod` to the new versions and release it.
+1. The core: `v0.1.0`.
+2. `objectio`, requiring that core: `objectio/v0.0.1`.
+3. The CLI, requiring both: `cmd/streamio/v0.1.0`, so `go install github.com/AlexAslan/streamio/cmd/streamio@v0.1.0`
+   works.
+4. The receiver, in its own repository, requiring all three; it is released after its pull request merges.
+
+For the next release, repeat the order: tag the core, bump `objectio/go.mod` and tag it, bump `cmd/streamio/go.mod`
+and tag it. Each module's tidy check fails until the module below it is tagged.
 
 The release workflow runs only for `v*` tags and builds the binaries in a workspace linking the tagged source. It has
 no manual trigger; to check a change to it, run `goreleaser release --snapshot --clean` locally with a workspace.
