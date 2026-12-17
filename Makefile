@@ -67,11 +67,13 @@ objectio-lint: workspace ## Run linters on the objectio module.
 objectio-licenses-check: workspace ## Fail if any objectio dependency uses a non-permissive license.
 	cd objectio && go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./... --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0
 
-cli-test: workspace ## Run the CLI module's unit tests.
+cli-test: workspace ## Run the CLI module's unit tests, as built by default and as the releases are built (without GCS).
 	cd cmd/streamio && go test ./... -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
+	cd cmd/streamio && go test ./... -race -count=1 -shuffle=on -tags objectio_no_gcs -timeout $(DEFAULT_TESTS_TIMEOUT)
 
-cli-lint: workspace ## Run linters on the CLI module.
+cli-lint: workspace ## Run linters on the CLI module, as built by default and as the releases are built (without GCS).
 	cd cmd/streamio && $(GOPATH_BIN)/golangci-lint run -v
+	cd cmd/streamio && $(GOPATH_BIN)/golangci-lint run --build-tags objectio_no_gcs
 
 cli-licenses-check: workspace ## Fail if any dependency of the CLI uses a non-permissive license.
 	cd cmd/streamio && go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check . --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0

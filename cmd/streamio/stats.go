@@ -141,7 +141,7 @@ func buildStatsOptions(flags statsFlags) ([]streamio.Option, error) {
 		}
 	} else {
 		// Sniffed from the contents, like convert, so CSV options apply to a mislabeled file too.
-		detected, err := detectInputFormat(context.Background(), flags.in, &flags.remote)
+		detected, err := detectInputFormat(flags.in, &flags.remote)
 		if err != nil {
 			return nil, err
 		}

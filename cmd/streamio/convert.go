@@ -287,7 +287,7 @@ func buildConvertOptions(flags convertFlags, outFormat streamio.Format) ([]strea
 	// from --in's contents the same way ProcessFile itself would.
 	effectiveInFormat := inFormat
 	if effectiveInFormat == "" {
-		detected, err := detectInputFormat(context.Background(), flags.in, &flags.remote)
+		detected, err := detectInputFormat(flags.in, &flags.remote)
 		if err != nil {
 			return nil, err
 		}

@@ -13,7 +13,7 @@ import (
 	"github.com/AlexAslan/streamio/rangeio"
 )
 
-// remoteFlags are the settings for an --in that names an object; they do nothing for a local path.
+// remoteFlags are the settings for an --in that names an object; a local --in refuses them.
 type remoteFlags struct {
 	// opened is the object once the run has opened it, so format detection and the read share one open.
 	opened        *objectio.Object
@@ -24,6 +24,33 @@ type remoteFlags struct {
 	anonymous     bool
 }
 
+var (
+	errObjectFlagsOnLocalPath = errors.New(
+		"these flags apply only when --in is an object URL (s3://, gs://, azblob://, https://)")
+	errObjectNotOpened = errors.New("internal error: the object --in was not opened before its format was detected")
+)
+
+// setFlags names the object flags that were given, so they can be refused for a local --in instead of being
+// silently ignored.
+func (f *remoteFlags) setFlags() []string {
+	var names []string
+	for _, flag := range []struct {
+		name string
+		set  bool
+	}{
+		{"--endpoint", f.endpoint != ""},
+		{"--region", f.region != ""},
+		{"--path-style", f.pathStyle},
+		{"--allow-insecure", f.allowInsecure},
+		{"--anonymous", f.anonymous},
+	} {
+		if flag.set {
+			names = append(names, flag.name)
+		}
+	}
+	return names
+}
+
 // registerRemoteFlags adds the flags that apply when --in is an s3://, gs://, azblob:// or https:// URL.
 func registerRemoteFlags(cmd *cobra.Command, f *remoteFlags) {
 	cmd.Flags().StringVar(&f.endpoint, "endpoint", "",
@@ -32,7 +59,7 @@ func registerRemoteFlags(cmd *cobra.Command, f *remoteFlags) {
 	cmd.Flags().BoolVar(&f.pathStyle, "path-style", false,
 		"for an s3:// --in: address the bucket as host/bucket/key, as most S3-compatible services need")
 	cmd.Flags().BoolVar(&f.allowInsecure, "allow-insecure", false,
-		"for an object --in: allow a plain http:// URL or endpoint")
+		"for an object --in: allow a plain http:// URL or endpoint (http:// is refused by default)")
 	cmd.Flags().BoolVar(&f.anonymous, "anonymous", false,
 		"for an s3://, gs:// or azblob:// --in: send no credentials, to read a public bucket")
 }
@@ -96,6 +123,9 @@ func openObject(ctx context.Context, in string, f *remoteFlags) (*objectio.Objec
 // returned func.
 func (f *remoteFlags) openInput(ctx context.Context, in string) (func(), error) {
 	if !isObjectURL(in) {
+		if names := f.setFlags(); len(names) > 0 {
+			return nil, fmt.Errorf("%w: %s", errObjectFlagsOnLocalPath, strings.Join(names, ", "))
+		}
 		return func() {}, nil
 	}
 	obj, err := openObject(ctx, in, f)
@@ -103,23 +133,20 @@ func (f *remoteFlags) openInput(ctx context.Context, in string) (func(), error) 
 		return nil, err
 	}
 	f.opened = obj
-	return func() { obj.Close() }, nil
+	// Close only cancels fetches and drops idle connections of a read-only object, so its error says nothing
+	// the run could act on.
+	return func() { _ = obj.Close() }, nil
 }
 
-// detectInputFormat sniffs the format of a local file or an object.
-func detectInputFormat(ctx context.Context, in string, f *remoteFlags) (streamio.Format, error) {
+// detectInputFormat sniffs the format of a local file or of the object openInput has already opened.
+func detectInputFormat(in string, f *remoteFlags) (streamio.Format, error) {
 	if !isObjectURL(in) {
 		return detectFileFormat(in)
 	}
-	obj := f.opened
-	if obj == nil {
-		var err error
-		if obj, err = openObject(ctx, in, f); err != nil {
-			return "", err
-		}
-		defer obj.Close()
+	if f.opened == nil {
+		return "", errObjectNotOpened
 	}
-	format, err := streamio.DetectFormat(obj.Source())
+	format, err := streamio.DetectFormat(f.opened.Source())
 	if err != nil {
 		return "", fmt.Errorf("detecting the format of %s: %w", displayName(in), err)
 	}

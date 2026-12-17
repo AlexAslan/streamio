@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/AlexAslan/streamio/objectio"
 )
 
 // objectServer serves body at /logs.ndjson with range support, as an object store would.
@@ -108,8 +112,8 @@ func TestRunConvert_RefusesPlainHTTPUnlessAllowed(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out.json")
 
 	err := runConvert(context.Background(), convertFlags{in: srv.URL + "/logs.ndjson", out: out}, "json")
-	if err == nil {
-		t.Fatal("expected a plain http:// object to be refused")
+	if !errors.Is(err, objectio.ErrInsecure) {
+		t.Fatalf("got %v, want objectio.ErrInsecure for a plain http:// object", err)
 	}
 	if _, statErr := os.Stat(out); statErr == nil {
 		if data, _ := os.ReadFile(out); len(data) > 0 {
@@ -142,11 +146,64 @@ func TestRunConvert_OpensAnObjectOnce(t *testing.T) {
 	}
 }
 
-func TestRemoteFlags_AnonymousIsPassedOn(t *testing.T) {
+// authorizationSeen opens s3://bucket/key.json against a server that refuses every request, and returns the
+// Authorization header of each request it got.
+func authorizationSeen(t *testing.T, f remoteFlags) []string {
+	t.Helper()
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Get("Authorization"))
+		mu.Unlock()
+		http.Error(w, "refused", http.StatusForbidden)
+	}))
+	t.Cleanup(srv.Close)
+
+	f.endpoint, f.pathStyle, f.allowInsecure = srv.URL, true, true
+	if _, err := openObject(context.Background(), "s3://bucket/key.json", &f); err == nil {
+		t.Fatal("expected the server's refusal to be an error")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return append([]string(nil), seen...)
+}
+
+func TestAnonymousFlag_SendsNoCredentials(t *testing.T) {
+	signed := authorizationSeen(t, remoteFlags{})
+	if len(signed) == 0 || signed[0] == "" {
+		t.Fatalf("without --anonymous the request should be signed, got %q", signed)
+	}
+	for _, got := range authorizationSeen(t, remoteFlags{anonymous: true}) {
+		if got != "" {
+			t.Errorf("--anonymous still sent credentials: %q", got)
+		}
+	}
+}
+
+func TestObjectFlagsAreRefusedForALocalPath(t *testing.T) {
 	t.Parallel()
-	with := (&remoteFlags{anonymous: true}).options()
-	without := (&remoteFlags{}).options()
-	if len(with) != len(without)+1 {
-		t.Fatalf("--anonymous should add one option: got %d, want %d", len(with), len(without)+1)
+	local := filepath.Join(t.TempDir(), "in.ndjson")
+	if err := os.WriteFile(local, []byte(ndjsonBody(1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]remoteFlags{
+		"endpoint": {endpoint: "http://x"}, "region": {region: "eu-west-1"}, "path-style": {pathStyle: true},
+		"allow-insecure": {allowInsecure: true}, "anonymous": {anonymous: true},
+	} {
+		_, err := f.openInput(context.Background(), local)
+		if !errors.Is(err, errObjectFlagsOnLocalPath) || !strings.Contains(err.Error(), "--"+name) {
+			t.Errorf("%s: got %v, want errObjectFlagsOnLocalPath naming the flag", name, err)
+		}
+	}
+	if _, err := (&remoteFlags{}).openInput(context.Background(), local); err != nil {
+		t.Errorf("a local path with no object flags: %v", err)
 	}
 }
