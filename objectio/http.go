@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,7 @@ var (
 // httpObject reads ranges of one object over HTTP, pinning the version it saw when it was opened.
 type httpObject struct {
 	client  *http.Client
+	headers http.Header
 	rawURL  string
 	name    string
 	version string
@@ -41,11 +43,17 @@ func openHTTP(ctx context.Context, u *url.URL, cfg config) (Opened, error) {
 		return Opened{}, ErrInsecure
 	}
 
+	// A credential in a header would cross the network in the clear.
+	if strings.EqualFold(u.Scheme, schemeHTTP) && len(cfg.headers) > 0 {
+		return Opened{}, fmt.Errorf("%w: headers are sent only over https", ErrInsecure)
+	}
+
 	tr := providerkit.NewTransport(cfg.tls, cfg.workers)
 	h := &httpObject{
-		client: &http.Client{Transport: tr, CheckRedirect: checkRedirect(cfg.allowInsecure)},
-		rawURL: u.String(),
-		name:   rangeio.Redact(u.String()),
+		client:  &http.Client{Transport: tr, CheckRedirect: checkRedirect(cfg.allowInsecure, cfg.headers)},
+		rawURL:  u.String(),
+		name:    rangeio.Redact(u.String()),
+		headers: cfg.headers,
 	}
 	if _, err := providerkit.WithRetry(ctx, func() (struct{}, error) { return struct{}{}, h.probe(ctx) }); err != nil {
 		tr.CloseIdleConnections()
@@ -56,7 +64,7 @@ func openHTTP(ctx context.Context, u *url.URL, cfg config) (Opened, error) {
 	return Opened{Reader: h, Info: info, Close: tr.CloseIdleConnections}, nil
 }
 
-func checkRedirect(allowInsecure bool) func(*http.Request, []*http.Request) error {
+func checkRedirect(allowInsecure bool, headers http.Header) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
 			return errTooManyRedirects
@@ -64,8 +72,20 @@ func checkRedirect(allowInsecure bool) func(*http.Request, []*http.Request) erro
 		if req.URL.Scheme == schemeHTTP && !allowInsecure {
 			return ErrInsecure
 		}
+		// Go copies the first request's headers to a redirect, so a credential would follow it to another host,
+		// port or scheme.
+		if len(via) > 0 && !sameOrigin(req.URL, via[0].URL) {
+			for name := range headers {
+				req.Header.Del(name)
+			}
+		}
 		return nil
 	}
+}
+
+// sameOrigin reports whether a and b have the same scheme, host and port, ignoring case.
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 // probe learns the object's size and version with a one-byte range request. A range request, unlike
@@ -136,6 +156,9 @@ func (h *httpObject) do(ctx context.Context, off, length int64, version string) 
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+length-1))
 	req.Header.Set("User-Agent", userAgent)
+	for name, values := range h.headers {
+		req.Header[name] = slices.Clone(values)
+	}
 	if version != "" {
 		req.Header.Set("If-Match", version)
 	}

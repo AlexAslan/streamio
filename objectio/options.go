@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"runtime"
 	"strings"
@@ -25,6 +26,7 @@ type Option func(*config) error
 type config struct {
 	tls           *tls.Config
 	providers     map[string]Provider
+	headers       http.Header
 	endpoint      string
 	region        string
 	reader        []rangeio.Option
@@ -104,6 +106,62 @@ func WithWorkers(n int) Option {
 		}
 		c.workers = n
 		return nil
+	}
+}
+
+// WithHeader sends a header, such as an API key or a bearer token, with every request to an https:// object. It is
+// dropped when a redirect leaves the origin, and opening an http:// object with a header is refused.
+func WithHeader(name, value string) Option {
+	return func(c *config) error {
+		if err := validHeader(name, value); err != nil {
+			return err
+		}
+		if c.headers == nil {
+			c.headers = http.Header{}
+		}
+		c.headers.Set(name, value)
+		return nil
+	}
+}
+
+// CheckHeader reports whether WithHeader would accept the name and value, so a configuration can be refused before
+// any object is opened. The error never quotes the value.
+func CheckHeader(name, value string) error { return validHeader(name, value) }
+
+// ErrBadHeader is returned for a header name or value that cannot be sent; the header's value is never quoted.
+var ErrBadHeader = errors.New("objectio: invalid header")
+
+// reservedHeader reports whether canonical names a header objectio sets itself, because the reader depends on it.
+func reservedHeader(canonical string) bool {
+	switch canonical {
+	case "Range", "If-Match", "Host", "Content-Length", "Content-Encoding", "Accept-Encoding",
+		"Transfer-Encoding", "Connection", "User-Agent":
+		return true
+	default:
+		return false
+	}
+}
+
+func validHeader(name, value string) error {
+	if name == "" || strings.ContainsFunc(name, func(r rune) bool { return !isTokenChar(r) }) {
+		return fmt.Errorf("%w: the name is not a valid token", ErrBadHeader)
+	}
+	if reservedHeader(http.CanonicalHeaderKey(name)) {
+		return fmt.Errorf("%w: %s is set by objectio", ErrBadHeader, http.CanonicalHeaderKey(name))
+	}
+	if strings.ContainsFunc(value, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+		return fmt.Errorf("%w: %s has a control character in its value", ErrBadHeader, http.CanonicalHeaderKey(name))
+	}
+	return nil
+}
+
+// isTokenChar reports whether r may appear in an HTTP header name (RFC 9110 token).
+func isTokenChar(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		return true
+	default:
+		return strings.ContainsRune("!#$%&'*+-.^_`|~", r)
 	}
 }
 

@@ -37,7 +37,6 @@ var errNegativeMaxRowErrors = errors.New("--max-row-errors must not be negative"
 // convertFlags holds the convert subcommand's flag values. outFormat is passed alongside these
 // rather than folded in, since runConvert needs it before the rest are turned into options.
 type convertFlags struct {
-	remote         remoteFlags
 	out            string
 	inFormat       string
 	inCompression  string
@@ -45,6 +44,7 @@ type convertFlags struct {
 	csvDelimiter   string
 	in             string
 	where          whereFlags
+	remote         remoteFlags
 	readBufferSize int
 	workers        int
 	chunkSize      int

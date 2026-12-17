@@ -39,7 +39,6 @@ var errUnknownStatsOutput = errors.New("unknown output: want table or json")
 
 // statsFlags holds the stats subcommand's flag values.
 type statsFlags struct {
-	remote        remoteFlags
 	in            string
 	inFormat      string
 	inCompression string
@@ -47,6 +46,7 @@ type statsFlags struct {
 	csvDelimiter  string
 	columns       []string
 	where         whereFlags
+	remote        remoteFlags
 	maxValueWidth int
 	maxDistinct   int
 	workers       int
