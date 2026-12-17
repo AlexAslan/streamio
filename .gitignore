@@ -33,3 +33,5 @@ go.work.sum
 
 # Generated at release time (scripts/third-party-notices.sh)
 THIRD_PARTY_NOTICES.md
+
+/build/

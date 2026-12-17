@@ -76,6 +76,39 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 
+  # The CLI module has its own go.mod too, and runs in the same workspace.
+  cli-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Pinned like the lint job above, for the same golangci-lint reason.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.1"
+
+      - name: Install golangci-lint
+        run: make deps-setup-lint
+
+      - name: Lint
+        run: make cli-lint
+
+  cli-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: make cli-test
+
   # The objectio module has its own go.mod, so none of the jobs above build it. Its jobs run in a workspace
   # that links it to this checkout of the core (see `make workspace`).
   objectio-lint:
@@ -184,4 +217,37 @@ jobs:
 
       - name: Run govulncheck
         working-directory: objectio
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+  cli-licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check dependency licenses
+        run: make cli-licenses-check
+
+  cli-vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Link the module to this checkout
+        run: make workspace
+
+      - name: Run govulncheck
+        working-directory: cmd/streamio
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...

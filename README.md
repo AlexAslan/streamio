@@ -24,11 +24,18 @@ Prebuilt CLI binaries for Linux and macOS (amd64/arm64) and Windows (amd64) are 
 [releases page](https://github.com/AlexAslan/streamio/releases). Download the archive for your
 platform, extract it, and put the `streamio` binary on your `PATH`.
 
-To build from source instead:
+To build from source instead (the CLI is its own module, `github.com/AlexAslan/streamio/cmd/streamio`, tagged
+`cmd/streamio/vX.Y.Z`):
 
 ```
 go install github.com/AlexAslan/streamio/cmd/streamio@latest
 ```
+
+`--in` can also be an object URL, `s3://`, `azblob://`, `https://` (or `gs://` in a build that includes it), read by range without downloading it
+first: `streamio stats --in s3://bucket/logs/2026/part-0.parquet`. Credentials come from the cloud's usual
+environment, and `--endpoint`, `--region` and `--path-style` point it at an S3-compatible service, and `--anonymous` reads a public bucket. These flags are refused for a local `--in`. The release
+binaries leave out Google Cloud Storage (`gs://`); build with `go build` and no `objectio_no_gcs` tag to
+include it. See [docs/objectio.md](docs/objectio.md).
 
 ## Getting started
 
