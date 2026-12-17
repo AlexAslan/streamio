@@ -43,6 +43,11 @@ func openHTTP(ctx context.Context, u *url.URL, cfg config) (Opened, error) {
 		return Opened{}, ErrInsecure
 	}
 
+	// A credential in a header would cross the network in the clear.
+	if strings.EqualFold(u.Scheme, schemeHTTP) && len(cfg.headers) > 0 {
+		return Opened{}, fmt.Errorf("%w: headers are sent only over https", ErrInsecure)
+	}
+
 	tr := providerkit.NewTransport(cfg.tls, cfg.workers)
 	h := &httpObject{
 		client:  &http.Client{Transport: tr, CheckRedirect: checkRedirect(cfg.allowInsecure, cfg.headers)},
@@ -67,14 +72,20 @@ func checkRedirect(allowInsecure bool, headers http.Header) func(*http.Request, 
 		if req.URL.Scheme == schemeHTTP && !allowInsecure {
 			return ErrInsecure
 		}
-		// Go copies the first request's headers to a redirect, so a credential would follow it to another host.
-		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+		// Go copies the first request's headers to a redirect, so a credential would follow it to another host,
+		// port or scheme.
+		if len(via) > 0 && !sameOrigin(req.URL, via[0].URL) {
 			for name := range headers {
 				req.Header.Del(name)
 			}
 		}
 		return nil
 	}
+}
+
+// sameOrigin reports whether a and b have the same scheme, host and port, ignoring case.
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 // probe learns the object's size and version with a one-byte range request. A range request, unlike

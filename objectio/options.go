@@ -110,7 +110,7 @@ func WithWorkers(n int) Option {
 }
 
 // WithHeader sends a header, such as an API key or a bearer token, with every request to an https:// object. It is
-// not sent to another host after a redirect, and other schemes ignore it.
+// dropped when a redirect leaves the origin, and opening an http:// object with a header is refused.
 func WithHeader(name, value string) Option {
 	return func(c *config) error {
 		if err := validHeader(name, value); err != nil {
@@ -131,7 +131,7 @@ func CheckHeader(name, value string) error { return validHeader(name, value) }
 // ErrBadHeader is returned for a header name or value that cannot be sent; the header's value is never quoted.
 var ErrBadHeader = errors.New("objectio: invalid header")
 
-// reservedHeaders are set by objectio itself, because the reader depends on them.
+// reservedHeader reports whether canonical names a header objectio sets itself, because the reader depends on it.
 func reservedHeader(canonical string) bool {
 	switch canonical {
 	case "Range", "If-Match", "Host", "Content-Length", "Content-Encoding", "Accept-Encoding",

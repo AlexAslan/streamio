@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 
@@ -19,7 +21,9 @@ var errBadHeaderFlag = errors.New("invalid header")
 // remoteFlags are the settings for an --in that names an object; a local --in refuses them.
 type remoteFlags struct {
 	// opened is the object once the run has opened it, so format detection and the read share one open.
-	opened   *objectio.Object
+	opened *objectio.Object
+	// tls trusts a test server's certificate; the flags never set it.
+	tls      *tls.Config
 	endpoint string
 	region   string
 	// headerEnv lists NAME=ENVVAR pairs: a header to send, and the environment variable that holds its value.
@@ -75,14 +79,25 @@ func registerRemoteFlags(cmd *cobra.Command, f *remoteFlags) {
 
 func (f *remoteFlags) options() ([]objectio.Option, error) {
 	opts := []objectio.Option{objectio.WithProviders(providers()...)}
+	if f.tls != nil {
+		opts = append(opts, objectio.WithTLSConfig(f.tls))
+	}
+	seen := map[string]bool{}
 	for _, pair := range f.headerEnv {
 		name, envVar, ok := strings.Cut(pair, "=")
+		// The pair is not quoted: with no "=", it may be the secret itself.
 		if !ok || name == "" || envVar == "" {
-			return nil, fmt.Errorf("%w: --header-env wants NAME=ENVVAR, got %q", errBadHeaderFlag, name)
+			return nil, fmt.Errorf("%w: --header-env wants NAME=ENVVAR", errBadHeaderFlag)
 		}
+		key := http.CanonicalHeaderKey(name)
+		if seen[key] {
+			return nil, fmt.Errorf("%w: --header-env names %s twice", errBadHeaderFlag, key)
+		}
+		seen[key] = true
 		value, set := os.LookupEnv(envVar)
-		if !set {
-			return nil, fmt.Errorf("%w: --header-env %s: the environment variable %s is not set", errBadHeaderFlag, name, envVar)
+		if !set || value == "" {
+			return nil, fmt.Errorf("%w: --header-env %s: the environment variable %s is not set or is empty",
+				errBadHeaderFlag, name, envVar)
 		}
 		opts = append(opts, objectio.WithHeader(name, value))
 	}

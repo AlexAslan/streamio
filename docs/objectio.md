@@ -336,12 +336,13 @@ so a presigned URL's signature never appears. The release binary is built with `
 ## Headers on https
 
 `WithHeader` adds a header to the probe and to every read of an `https://` object, for a server that wants an
-API key or `Authorization`. Other schemes ignore it.
+API key or `Authorization`. The cloud providers ignore it, and an `http://` object with a header is refused
+(`ErrInsecure`), because the credential would cross the network in the clear.
 
-- **Redirects:** a header is dropped when a redirect leaves the original host, so a credential is never sent to
-  a different server.
-- **Reserved names:** `Range`, `If-Match`, `Host`, `Accept-Encoding`, `User-Agent` and the connection and length
-  headers belong to `objectio` and are refused.
+- **Redirects:** a header is dropped when a redirect changes the scheme, host or port, so a credential is never
+  sent to a different server or downgraded to http.
+- **Reserved names:** `Range`, `If-Match`, `Host`, `Accept-Encoding`, `Content-Encoding`, `User-Agent` and the connection and
+  length headers belong to `objectio` and are refused.
 - **Checking:** `CheckHeader(name, value)` runs the same validation without opening anything.
 - **Secrets:** a header's value is never put in an error or a name, and a value with a control character is
   refused without being quoted.

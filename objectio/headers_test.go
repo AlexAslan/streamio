@@ -65,33 +65,39 @@ func TestWithHeader_Rejects(t *testing.T) {
 		"if-match is objectio's":   {"if-match", `"x"`},
 		"host":                     {"Host", "evil"},
 		"accept-encoding":          {"Accept-Encoding", "gzip"},
+		"content-encoding":         {"Content-Encoding", "gzip"},
 		"user-agent is objectio's": {"User-Agent", "x"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := objectio.Open(t.Context(), "https://host/f", objectio.WithHeader(tc.name, tc.value))
-			require.Error(t, err)
-			if tc.value != "v" && len(tc.value) > 3 {
+			err := objectio.CheckHeader(tc.name, tc.value)
+			require.ErrorIs(t, err, objectio.ErrBadHeader)
+			if len(tc.value) > 3 {
 				assert.NotContains(t, err.Error(), tc.value, "the value is never quoted")
 			}
+
+			// WithHeader refuses it too, before any request: the host does not resolve, so a request would
+			// fail with a different error.
+			_, err = objectio.Open(t.Context(), "https://objectio-test.invalid/f", objectio.WithHeader(tc.name, tc.value))
+			require.ErrorIs(t, err, objectio.ErrBadHeader)
 		})
 	}
 }
 
-func TestWithHeader_ValueNeverAppearsInAnError(t *testing.T) {
+func TestWithHeader_RefusedOverPlainHTTP(t *testing.T) {
 	t.Parallel()
 
-	statuses := []int{
-		http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError,
-	}
-	for _, status := range statuses {
-		s := newServer(t, testData(100), true)
-		s.set(func(s *rangeServer) { s.status = status })
+	s := newServer(t, testData(100), false)
+	_, err := objectio.Open(t.Context(), s.url("/f", ""), objectio.WithAllowInsecure(),
+		objectio.WithHeader("X-Api-Key", headerSecret))
+	require.ErrorIs(t, err, objectio.ErrInsecure)
+	assert.NotContains(t, err.Error(), headerSecret)
+	assert.Zero(t, s.requests.Load(), "nothing is sent")
 
-		_, err := openTLS(t, s, "/f", "", objectio.WithHeader("X-Api-Key", headerSecret))
-		require.Error(t, err)
-		assert.NotContains(t, err.Error(), headerSecret)
-	}
+	// Without a header the same object opens.
+	o, err := objectio.Open(t.Context(), s.url("/f", ""), objectio.WithAllowInsecure())
+	require.NoError(t, err)
+	require.NoError(t, o.Close())
 }
 
 func TestCheckHeader(t *testing.T) {

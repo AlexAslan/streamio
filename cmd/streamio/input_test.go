@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -213,7 +215,7 @@ func TestObjectFlagsAreRefusedForALocalPath(t *testing.T) {
 func keyedServer(t *testing.T, body, want string) *httptest.Server {
 	t.Helper()
 	inner := objectServer(t, body)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Api-Key") != want {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
@@ -228,11 +230,13 @@ func TestRunConvert_HeaderFromTheEnvironment(t *testing.T) {
 	const key = "k3y-value"
 	t.Setenv("STREAMIO_TEST_KEY", key)
 	srv := keyedServer(t, ndjsonBody(12), key)
+	trust := &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}
+	trust.RootCAs.AddCert(srv.Certificate())
 	out := filepath.Join(t.TempDir(), "out.json")
 
 	err := runConvert(context.Background(), convertFlags{
 		in: srv.URL + "/logs.ndjson", out: out,
-		remote: remoteFlags{allowInsecure: true, headerEnv: []string{"X-Api-Key=STREAMIO_TEST_KEY"}},
+		remote: remoteFlags{tls: trust, headerEnv: []string{"X-Api-Key=STREAMIO_TEST_KEY"}},
 	}, "json")
 	if err != nil {
 		t.Fatalf("runConvert: %v", err)
@@ -242,7 +246,7 @@ func TestRunConvert_HeaderFromTheEnvironment(t *testing.T) {
 	}
 
 	err = runConvert(context.Background(), convertFlags{
-		in: srv.URL + "/logs.ndjson", out: out, remote: remoteFlags{allowInsecure: true},
+		in: srv.URL + "/logs.ndjson", out: out, remote: remoteFlags{tls: trust},
 	}, "json")
 	if err == nil {
 		t.Error("expected the server to refuse a request with no key")
@@ -251,21 +255,31 @@ func TestRunConvert_HeaderFromTheEnvironment(t *testing.T) {
 
 func TestRunConvert_HeaderEnvProblems(t *testing.T) {
 	t.Setenv("STREAMIO_TEST_KEY", "k3y-value")
+	t.Setenv("STREAMIO_TEST_EMPTY", "")
 	for name, pair := range map[string]string{
-		"no equals sign":      "X-Api-Key",
+		"no equals sign":      "Bearer-abc123",
 		"unset variable":      "X-Api-Key=STREAMIO_TEST_UNSET_VAR",
 		"reserved header":     "Range=STREAMIO_TEST_KEY",
 		"empty variable name": "X-Api-Key=",
+		"empty variable":      "X-Api-Key=STREAMIO_TEST_EMPTY",
+		"named twice":         "x-api-key=STREAMIO_TEST_KEY",
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := runConvert(context.Background(), convertFlags{
 				in: "https://host/f.ndjson", out: filepath.Join(t.TempDir(), "o.json"),
 				remote: remoteFlags{headerEnv: []string{pair}},
 			}, "json")
-			if err == nil {
-				t.Fatal("expected an error")
+			if name == "named twice" {
+				err = runConvert(context.Background(), convertFlags{
+					in: "https://host/f.ndjson", out: filepath.Join(t.TempDir(), "o.json"),
+					remote: remoteFlags{headerEnv: []string{"X-Api-Key=STREAMIO_TEST_KEY", pair}},
+				}, "json")
 			}
-			if strings.Contains(err.Error(), "k3y-value") {
+			// Refused before any request: the host does not exist, so a network error would be a different one.
+			if !errors.Is(err, errBadHeaderFlag) && !errors.Is(err, objectio.ErrBadHeader) {
+				t.Fatalf("got %v, want a header error", err)
+			}
+			if strings.Contains(err.Error(), "k3y-value") || strings.Contains(err.Error(), "abc123") {
 				t.Errorf("error shows the header value: %v", err)
 			}
 		})
