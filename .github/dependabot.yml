@@ -4,8 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
-  # The CLI module is not listed yet: until it requires released versions of the core and objectio (see
-  # docs/releasing.md), it resolves only inside a workspace, which Dependabot does not use. Add it back then.
+  - package-ecosystem: gomod
+    directory: /cmd/streamio
+    schedule:
+      interval: weekly
   # The cloud SDKs release often, so objectio's updates arrive monthly and as one pull request.
   - package-ecosystem: gomod
     directory: /objectio
