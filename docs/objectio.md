@@ -24,6 +24,121 @@ res, err := streamio.ProcessReaderAt(ctx, obj.Source(), handler)
 that serves it (see [Providers](#providers)). `obj.Info()` gives the display name, size and version, and the
 `Object` is a `*rangeio.ReaderAt`, so `Stats()` reports requests, bytes fetched and retries.
 
+## How it works
+
+### The big picture
+
+A decoder asks for bytes with `ReadAt`. `rangeio` answers from its block cache and goes to the store only
+for blocks it does not have. The store is reached through the built-in `https://` reader or a provider you passed in.
+
+```mermaid
+flowchart LR
+    subgraph app["Your program"]
+        H[Handler or output]
+        D["streamio decoders<br/>(many workers)"]
+    end
+    D -- "ReadAt(p, off)" --> RA
+    subgraph oio["objectio"]
+        O["Open / List<br/>pick a reader by URL scheme"]
+        RA["rangeio.ReaderAt<br/>4 MiB blocks, shared cache,<br/>read-ahead, retries"]
+        HTTPS["https reader<br/>(built in)"]
+        subgraph prov["objectio/providers (you pass the ones you want)"]
+            AWS["aws<br/>s3://"]
+            GCP["gcp<br/>gs://"]
+            AZ["azure<br/>azblob://"]
+        end
+    end
+    O --> RA
+    RA -- "ReadRange(off, length)" --> HTTPS
+    RA -- "ReadRange(off, length)" --> AWS
+    RA -- "ReadRange(off, length)" --> GCP
+    RA -- "ReadRange(off, length)" --> AZ
+    HTTPS --> W[("Any server with<br/>byte ranges, or a<br/>presigned URL")]
+    AWS --> S3[(S3 or an<br/>S3-compatible service)]
+    GCP --> GS[(Google Cloud Storage)]
+    AZ --> AB[(Azure Blob Storage)]
+    D --> H
+```
+
+### Opening an object
+
+`Open` learns the object's size and version with one small request, then builds the cached reader. Every
+later read is pinned to that version.
+
+```mermaid
+sequenceDiagram
+    participant C as Your code
+    participant O as objectio.Open
+    participant P as Provider or https reader
+    participant S as Object store
+    participant R as rangeio
+
+    C->>O: Open(ctx, "s3://bucket/key", WithProviders(aws.New()))
+    O->>O: parse the URL, find the reader for its scheme
+    alt no provider for the scheme
+        O-->>C: ErrUnsupportedScheme
+    end
+    O->>P: Open(url, settings)
+    loop up to 3 tries on a network error, timeout, 429 or 5xx
+        P->>S: probe: size and version (HEAD, attributes, or a 1-byte range)
+        S-->>P: size + ETag or generation
+    end
+    P-->>O: Opened{ reader, name, size, version, close }
+    O->>R: New(info, reader, workers, block size, ...)
+    R-->>O: ReaderAt
+    O-->>C: *Object (ReadAt, Info, Source, Stats, Close)
+```
+
+### Reading
+
+Many workers read at once. Blocks are fetched once and shared; a request that fails is retried; an object
+that was replaced stops the read instead of mixing old and new bytes.
+
+```mermaid
+sequenceDiagram
+    participant W as Decoder worker
+    participant R as rangeio cache
+    participant P as Provider
+    participant S as Object store
+
+    W->>R: ReadAt(p, off)
+    alt block already cached
+        R-->>W: copy from the cache
+    else another worker is fetching it
+        R-->>W: wait for that fetch, then copy
+    else not cached
+        R->>P: ReadRange(block offset, 4 MiB)
+        P->>S: GET range + the version (If-Match or generation)
+        alt 200/206 with the right Content-Range
+            S-->>P: bytes
+            P-->>R: bytes
+            R-->>W: copy from the new block
+            R-)S: read-ahead: the next 2 blocks, after 2 blocks in a row
+        else 429, 408, 5xx, dropped connection, short body, no byte for 30 s
+            R->>R: wait (jittered backoff, Retry-After) and try again
+        else object replaced (412, or the generation is gone)
+            R-->>W: ErrVersionChanged, never retried
+        else not found or forbidden
+            R-->>W: ErrNotFound or ErrPermission, never retried
+        end
+    end
+```
+
+### What can go wrong, and what you get
+
+```mermaid
+flowchart TD
+    E{Something fails} --> A{What}
+    A -->|"network error, 408, 429, 5xx,<br/>short body, stalled request"| RT["Retried with backoff<br/>(reads: rangeio, up to its retry budget;<br/>open and List: 3 tries)"]
+    A -->|"404"| NF["ErrNotFound"]
+    A -->|"401 / 403"| PE["ErrPermission"]
+    A -->|"412, or the pinned<br/>generation is gone"| VC["ErrVersionChanged:<br/>the object was replaced after Open"]
+    A -->|"server ignores Range"| RU["ErrRangeUnsupported"]
+    A -->|"http:// URL, endpoint or redirect<br/>without WithAllowInsecure"| IN["ErrInsecure"]
+    A -->|"bad certificate, unknown host"| NR["Fails at once (not retried)"]
+    RT -->|"budget used up"| F["The last error, with the redacted name"]
+```
+
 ## URLs
 
 | Form | Object |
@@ -35,6 +150,26 @@ that serves it (see [Providers](#providers)). `obj.Info()` gives the display nam
 
 `http://` is refused unless you pass `WithAllowInsecure`. The module keeps its own module path, so add it
 with `go get github.com/AlexAslan/streamio/objectio`; the core module does not depend on it.
+
+## Which one should I use?
+
+An `https://` URL is enough for one known object. A provider is for patterns, new files and identity-based
+credentials.
+
+```mermaid
+flowchart TD
+    Q1{"One known object<br/>(or a few explicit ones)?"}
+    Q1 -- yes --> Q2{"Can you get a URL for it<br/>(public, presigned, SAS)<br/>that lasts long enough?"}
+    Q2 -- yes --> HTTPS["Use https://<br/>no provider, no cloud SDK"]
+    Q2 -- no --> PROV
+    Q1 -- "no: a pattern like logs/*.parquet,<br/>or files that keep arriving" --> PROV
+    PROV["Use a provider<br/>(s3://, gs://, azblob://)<br/>List finds the objects;<br/>credentials come from the environment"]
+    PROV --> Q3{"Public bucket<br/>and no credentials?"}
+    Q3 -- yes --> ANON["Add WithAnonymous"]
+    Q3 -- no --> Q4{"S3-compatible service<br/>or an emulator?"}
+    Q4 -- yes --> EP["Add WithEndpoint (+ WithPathStyle)"]
+    Q4 -- no --> DONE[Done]
+```
 
 ## Credentials
 
@@ -50,6 +185,21 @@ with `go get github.com/AlexAslan/streamio/objectio`; the core module does not d
 - **Public buckets:** `WithAnonymous()` sends no credentials, so a public bucket, container or object is read
   with none configured.
 - **HTTPS:** none. Use a presigned URL; its query string is used for the request and never shown.
+
+Where each store's credentials come from:
+
+```mermaid
+flowchart TD
+    A{WithAnonymous?} -- yes --> N["No credentials sent<br/>(s3, gs and azblob)"]
+    A -- no --> K{Which scheme}
+    K -- "s3://" --> S1["AWS default chain:<br/>env vars, shared config, SSO,<br/>IRSA (Kubernetes), instance role"]
+    K -- "gs://" --> G1["Application Default Credentials:<br/>GOOGLE_APPLICATION_CREDENTIALS,<br/>workload identity, metadata server"]
+    K -- "azblob://" --> Z0{"AZURE_STORAGE_KEY set?"}
+    Z0 -- yes --> Z1["Shared key for the account in the URL"]
+    Z0 -- no --> Z2["Azure default chain:<br/>environment, workload identity,<br/>managed identity, az login"]
+    K -- "https://" --> H1["None by default:<br/>the URL itself (presigned, SAS)"]
+```
+
 
 ## Options
 
@@ -75,6 +225,22 @@ their errors. For Azure with an emulator, the endpoint includes the account, for
 ```go
 entries, err := objectio.List(ctx, "s3://bucket/logs/2026/*/part-*.parquet")
 ```
+
+How `List` turns a pattern into objects:
+
+```mermaid
+flowchart LR
+    P["Pattern<br/>s3://bucket/logs/2026/*/part-*.parquet"] --> L["Literal prefix:<br/>everything before the first * ? or [<br/>logs/2026/"]
+    L --> PG["Provider lists every key<br/>under the prefix, page by page<br/>(retried up to 3 times)"]
+    PG --> F1{"Key ends in /?"}
+    F1 -- "yes (a folder marker)" --> SK[skip]
+    F1 -- no --> F2{"Matches the whole pattern?<br/>(* stays inside one path segment)"}
+    F2 -- no --> SK
+    F2 -- yes --> CAP{"More than WithMaxKeys<br/>(default 100,000)?"}
+    CAP -- yes --> ERR[ErrTooManyKeys]
+    CAP -- no --> OUT["Entry: Name, URL, Size,<br/>Version, ModTime"]
+```
+
 
 `List` asks the provider for the keys under the literal prefix before the first `*`, `?` or `[`, follows
 every page, skips `dir/` marker keys and keeps keys matching the whole pattern. `*` stays within one
@@ -117,6 +283,15 @@ program that only calls `Open` and `List` is 49.7 MB with everything, 18.0 MB wi
 without any cloud provider. Savings overlap (shared Google, gRPC and HTTP packages), so they do not add
 up. In the receiver's collector (stripped, 65.1 MB without objects) every provider adds 23.7 MB, leaving
 out GCS adds 6.1 MB, and with GCS and Azure out 3.7 MB.
+
+What each provider asks its store:
+
+| | Probe at open | Read one block | Pins the version with | List |
+|---|---|---|---|---|
+| `https://` | `GET` with `Range: bytes=0-0` (works on presigned URLs, unlike `HEAD`) | `GET` with `Range` | `If-Match` and the ETag (a weak ETag is not pinned) | not supported |
+| `s3://` (`aws`) | `HeadObject` | `GetObject` with `Range` | `IfMatch` and the ETag | `ListObjectsV2`, paginated |
+| `gs://` (`gcp`) | object attributes | range reader on one generation | the generation number | object iterator with a prefix |
+| `azblob://` (`azure`) | blob properties | `DownloadStream` with a range | `IfMatch` and the ETag | flat blob pager with a prefix |
 
 A new store is a type with `Scheme`, `Open` and `List` (the `objectio.Provider` interface); `Open` returns
 a `rangeio.RangeReader` and the object's `rangeio.Info`, and `objectio` builds the cached reader around it.
