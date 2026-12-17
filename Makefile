@@ -15,7 +15,7 @@ GIT_REMOTE ?= $(shell git remote | grep -x upstream || git remote | grep -x orig
 BASE_BRANCH ?= $(shell git remote show $(GIT_REMOTE) 2>/dev/null | sed -n '/HEAD branch/s/.*: //p')
 BASE_REF ?= $(if $(BASE_BRANCH),$(GIT_REMOTE)/$(BASE_BRANCH),upstream/main)
 
-.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace cli-test cli-lint cli-licenses-check objectio-test objectio-integration objectio-lint objectio-licenses-check
+.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace cli-test cli-lint cli-licenses-check objectio-test objectio-integration objectio-lint objectio-licenses-check objectio-tidy-check
 
 help:
 	@echo "Available commands:"
@@ -54,6 +54,9 @@ licenses-check: ## Fail if any dependency uses a non-permissive license.
 # in a workspace that points at this checkout. go.work is gitignored; `workspace` creates it when missing.
 workspace: ## Create go.work linking the core, ./cmd/streamio and ./objectio, unless one exists.
 	test -f go.work || go work init . ./cmd/streamio ./objectio
+
+objectio-tidy-check: ## Fail if objectio's go.mod or go.sum is not tidy, resolved from released versions (no workspace).
+	cd objectio && GOWORK=off go mod tidy && git diff --exit-code -- go.mod go.sum
 
 objectio-test: workspace ## Run the objectio module's unit tests.
 	cd objectio && go test -v ./... -race -covermode=atomic -count=1 -shuffle=on -timeout $(DEFAULT_TESTS_TIMEOUT)
