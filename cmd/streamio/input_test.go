@@ -197,6 +197,7 @@ func TestObjectFlagsAreRefusedForALocalPath(t *testing.T) {
 	for name, f := range map[string]remoteFlags{
 		"endpoint": {endpoint: "http://x"}, "region": {region: "eu-west-1"}, "path-style": {pathStyle: true},
 		"allow-insecure": {allowInsecure: true}, "anonymous": {anonymous: true},
+		"header-env": {headerEnv: []string{"X-Api-Key=KEY"}},
 	} {
 		_, err := f.openInput(context.Background(), local)
 		if !errors.Is(err, errObjectFlagsOnLocalPath) || !strings.Contains(err.Error(), "--"+name) {

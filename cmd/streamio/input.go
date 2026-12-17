@@ -48,6 +48,7 @@ func (f *remoteFlags) setFlags() []string {
 		{"--path-style", f.pathStyle},
 		{"--allow-insecure", f.allowInsecure},
 		{"--anonymous", f.anonymous},
+		{"--header-env", len(f.headerEnv) > 0},
 	} {
 		if flag.set {
 			names = append(names, flag.name)
