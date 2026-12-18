@@ -5,11 +5,13 @@ import (
 	"sync/atomic"
 
 	"github.com/AlexAslan/streamio/internal/options"
+	"github.com/AlexAslan/streamio/internal/streamsplit"
 )
 
 // sharedState is read-only once built (aside from its atomics) and shared by every decode worker.
 type sharedState struct {
 	f         io.ReaderAt
+	feed      *streamsplit.Splitter
 	name      string
 	size      int64
 	nextChunk atomic.Int64
@@ -24,6 +26,17 @@ type sharedState struct {
 func openShared(cfg options.Config, src options.Source) *sharedState {
 	if cfg.Logger != nil {
 		cfg.Logger.Printf("ndjson file %s, size: %d bytes", src.Name, src.Size)
+	}
+
+	if stream, ok := streamsplit.From(src.Reader); ok {
+		chunkSize := cfg.StreamChunkSize()
+		return &sharedState{
+			feed:           streamsplit.New(stream, streamsplit.Config{Name: src.Name, ChunkSize: chunkSize}),
+			name:           src.Name,
+			readBufferSize: min(cfg.Run.ReadBufferSize, chunkSize),
+			batchSize:      cfg.Run.BatchSize,
+			chunkSize:      chunkSize,
+		}
 	}
 
 	chunkSize := cfg.ChunkSizeFor(src.Size)

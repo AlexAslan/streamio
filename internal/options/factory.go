@@ -14,6 +14,10 @@ const (
 	// defaultChunkSize is used when WithChunkSize isn't given, and caps the chunks ChunkSizeFor picks.
 	defaultChunkSize = 32 * 1024 * 1024
 
+	// streamChunkSize is the chunk size for a streamed input unless the caller set one: small enough that every
+	// worker has a chunk early and memory stays near workers x chunk.
+	streamChunkSize = 4 * 1024 * 1024
+
 	// minChunkSize is the smallest chunk ChunkSizeFor picks, so a chunk still amortizes its setup.
 	minChunkSize = 1024 * 1024
 
@@ -161,4 +165,12 @@ func (c Config) ChunkSizeFor(size int64) int {
 		chunk = min(chunk, max(perChunk, minChunkSize))
 	}
 	return int(chunk)
+}
+
+// StreamChunkSize returns the chunk size to cut a streamed input into: the size the caller set, else the default.
+func (c Config) StreamChunkSize() int {
+	if c.NDJSON.ChunkSizeSet {
+		return c.NDJSON.ChunkSize
+	}
+	return streamChunkSize
 }

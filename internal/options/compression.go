@@ -80,3 +80,15 @@ func WithInputCompression(c Compression) Option {
 func WithMaxDecompressedSize(n int64) Option {
 	return func(o *Config) { o.MaxDecompressedSize = n }
 }
+
+// WithDecompressMemoryLimit sets how many decompressed bytes stay in memory before the rest is spooled or
+// streamed. It lives in an internal package so tests can force the large-input path with a small file.
+func WithDecompressMemoryLimit(n int64) Option {
+	return func(o *Config) { o.DecompressMemoryLimit = n }
+}
+
+// WithoutStreaming makes a large compressed input spool to a temp file instead of streaming. Tests use it to compare
+// the two paths.
+func WithoutStreaming() Option {
+	return func(o *Config) { o.NoStreaming = true }
+}

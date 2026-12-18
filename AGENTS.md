@@ -12,6 +12,8 @@ non-trivial changes — it documents *why* the code is shaped the way it is, not
 
 - `streamio.go`, `api.go` — public entry point (`ProcessFile`, option functions).
 - `internal/pool` — the shared fan-out/fan-in decode/dispatch worker pool.
+- `internal/decompress` — codec readers and `OpenStreaming`: a compressed input is buffered, spooled or streamed.
+- `internal/streamsplit` — cuts a decompressed text stream into row-aligned chunks that every worker decodes.
 - `internal/jsonio` — NDJSON decode/encode, raw source.
 - `internal/parquetio` — Parquet decode/encode, raw source, row-group extraction.
 - `internal/csvio` — CSV and TSV decode/encode, raw source (one package, delimiter-parameterized).
@@ -70,6 +72,9 @@ strict linter set (including `gocritic`, `revive`, `err113`, `wrapcheck`-adjacen
   decoder can't take, returns `ErrNotColumnar` and the caller uses `ConsumeFile`.
   `TestConsumeColumns_MatchesRecords` pins the two paths to the same rows; keep it passing when
   touching either.
+- **A streamed input reuses the file decoders.** A compressed NDJSON, CSV or TSV input is cut into row-aligned
+  chunks by `streamsplit` and decoded by the same chunk code a file uses; don't add a second decoder for streams.
+  Parquet and Arrow need random access and are never streamed.
 - **`formatio.SplittableRecordDecoder`** lets a decoder hand out per-worker scratch and share a
   work queue; implement it for any new decoder that can be parallelized, but respect that the
   natural claim unit (chunk, row group) caps worker count.

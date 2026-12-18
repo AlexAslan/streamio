@@ -20,6 +20,8 @@ import (
 
 	"github.com/AlexAslan/streamio/internal/decompress"
 	"github.com/AlexAslan/streamio/internal/options"
+	"github.com/AlexAslan/streamio/internal/sniff"
+	"github.com/AlexAslan/streamio/internal/streamsplit"
 )
 
 const payload = "id,name\n1,ann\n2,bob\n"
@@ -230,4 +232,56 @@ func TestOpen_SpoolsEveryCodec(t *testing.T) {
 			assert.Equal(t, big, readAll(t, src))
 		})
 	}
+}
+
+func TestOpenStreaming_AcceptedInputIsStreamedWhateverItsSize(t *testing.T) {
+	t.Parallel()
+
+	for name, n := range map[string]int{"tiny": 10, "under the limit": 1000, "over the limit": 100_000} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			payload := strings.Repeat("a row of text\n", n/14+1)
+			var head []byte
+			src, closeFn, streamed, err := decompress.OpenStreaming(context.Background(), source(gz(t, payload)),
+				options.CompressionGzip, decompress.Limits{
+					MemoryLimit: 50_000,
+					Stream:      func(h []byte) bool { head = h; return true },
+				})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closeFn() })
+
+			assert.True(t, streamed)
+			stream, ok := streamsplit.From(src.Reader)
+			require.True(t, ok)
+			got, err := io.ReadAll(stream)
+			require.NoError(t, err)
+			assert.Equal(t, payload, string(got), "the head is not lost from the stream")
+			assert.Equal(t, payload[:len(head)], string(head))
+			assert.LessOrEqual(t, len(head), sniff.HeadSize)
+		})
+	}
+}
+
+func TestOpenStreaming_RefusedInputIsBufferedOrSpooled(t *testing.T) {
+	t.Parallel()
+
+	payload := strings.Repeat("a row of text\n", 5000)
+	refuse := func([]byte) bool { return false }
+
+	small, closeSmall, streamed, err := decompress.OpenStreaming(context.Background(), source(gz(t, payload)),
+		options.CompressionGzip, decompress.Limits{Stream: refuse})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = closeSmall() })
+	assert.False(t, streamed)
+	assert.Equal(t, payload, readAll(t, small))
+
+	big, closeBig, streamed, err := decompress.OpenStreaming(context.Background(), source(gz(t, payload)),
+		options.CompressionGzip, decompress.Limits{Stream: refuse, MemoryLimit: 100})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = closeBig() })
+	assert.False(t, streamed)
+	_, isFile := big.Reader.(*os.File)
+	assert.True(t, isFile, "past the memory limit it is spooled")
+	assert.Equal(t, payload, readAll(t, big))
 }

@@ -44,41 +44,36 @@ func (r *rawSource) DecodeRaw(ctx context.Context, out chan<- [][]byte, stats *p
 			return err
 		}
 
-		idx, start, ok := r.s.claimChunk()
+		lines, _, ok, err := r.s.nextChunkLines(ctx, br)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			return nil
 		}
+		br = lines.br
 
-		var err error
-		if br, err = r.decodeChunk(ctx, idx, start, br, out, stats); err != nil {
+		if err = r.decodeChunk(ctx, lines, out, stats); err != nil {
 			return err
 		}
 	}
 }
 
-// decodeChunk streams every row of one claimed chunk to out in fixed-size batches, returning the
-// (possibly newly allocated) read buffer for the caller to reuse on its next chunk.
+// decodeChunk streams every row of one claimed chunk to out in fixed-size batches.
 func (r *rawSource) decodeChunk(
 	ctx context.Context,
-	chunkIdx, chunkStart int64,
-	reuse *bufio.Reader,
+	lines *chunkLines,
 	out chan<- [][]byte,
 	stats *pool.DecodeStats,
-) (*bufio.Reader, error) {
-	lines, err := r.s.openChunk(chunkIdx, chunkStart, reuse)
-	if err != nil {
-		return reuse, err
-	}
-	br := lines.br
-
+) error {
 	batch := make([][]byte, 0, r.s.batchSize)
 	for {
 		line, lineErr := lines.next()
 		if errors.Is(lineErr, io.EOF) {
-			return br, r.flush(ctx, batch, out, stats)
+			return r.flush(ctx, batch, out, stats)
 		}
 		if lineErr != nil {
-			return br, lineErr
+			return lineErr
 		}
 
 		row := make([]byte, len(line))
@@ -86,8 +81,8 @@ func (r *rawSource) decodeChunk(
 		batch = append(batch, row)
 
 		if len(batch) >= r.s.batchSize {
-			if err = r.flush(ctx, batch, out, stats); err != nil {
-				return br, err
+			if err := r.flush(ctx, batch, out, stats); err != nil {
+				return err
 			}
 			batch = make([][]byte, 0, r.s.batchSize)
 		}

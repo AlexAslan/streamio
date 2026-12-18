@@ -103,7 +103,7 @@ func (d *recordDecoder) DecodeNext(ctx context.Context, batch []record.Record) (
 		}
 
 		if d.lines == nil {
-			opened, err := d.openNextChunk()
+			opened, err := d.openNextChunk(ctx)
 			if err != nil {
 				return n, err
 			}
@@ -136,16 +136,14 @@ func (d *recordDecoder) DecodeNext(ctx context.Context, batch []record.Record) (
 }
 
 // openNextChunk claims the next unclaimed chunk and opens a line iterator over it, reporting false
-// when the file is exhausted.
-func (d *recordDecoder) openNextChunk() (bool, error) {
-	chunkIdx, chunkStart, ok := d.s.claimChunk()
+// when the input is exhausted.
+func (d *recordDecoder) openNextChunk(ctx context.Context) (bool, error) {
+	lines, _, ok, err := d.s.nextChunkLines(ctx, d.br)
+	if err != nil {
+		return false, err
+	}
 	if !ok {
 		return false, nil
-	}
-
-	lines, err := d.s.openChunk(chunkIdx, chunkStart, d.br)
-	if err != nil {
-		return false, fmt.Errorf("ndjson %s: chunk %d: %w", d.s.name, chunkIdx, err)
 	}
 
 	d.lines = lines
