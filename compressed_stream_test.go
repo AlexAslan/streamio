@@ -84,13 +84,21 @@ func TestCompressedStream_CorruptInputFails(t *testing.T) {
 func TestCompressedStream_CancelStopsTheRead(t *testing.T) {
 	t.Parallel()
 
+	// Enough rows for many chunks, so there is still work left when the cancel lands.
+	const total = 300_000
+	var body strings.Builder
+	for i := range total {
+		fmt.Fprintf(&body, "{\"id\":%d,\"name\":\"user-%d\"}\n", i, i)
+	}
+	data := compressWith(t, codecs()["gzip"], body.String())
+
 	for _, workers := range []int{1, 4} {
 		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var rows atomic.Int64
-			_, err := streamio.ProcessReaderAt(ctx, sourceOf("in.ndjson.gz", gzipNDJSON(t)),
+			_, err := streamio.ProcessReaderAt(ctx, sourceOf("in.ndjson.gz", data),
 				func(context.Context, []byte) error {
 					if rows.Add(1) == 10 {
 						cancel()
@@ -99,7 +107,7 @@ func TestCompressedStream_CancelStopsTheRead(t *testing.T) {
 				}, streamOpts(streamio.WithParallelWorkers(workers))...)
 
 			require.ErrorIs(t, err, context.Canceled)
-			assert.Less(t, rows.Load(), int64(2000))
+			assert.Less(t, rows.Load(), int64(total))
 		})
 	}
 }
@@ -267,5 +275,27 @@ func TestCompressedStream_EveryChunkSizeAndWorkerCountGivesTheSameRows(t *testin
 				require.Equal(t, plain, got, "%s workers=%d chunk=%d", ds.name, workers, chunk)
 			}
 		}
+	}
+}
+
+// TestCompressedStream_AStrayQuoteIsAnErrorStreamedAndPlain pins that a quote inside an unquoted field is reported
+// as a parse error whether the input is a plain file or a stream, never read as different rows.
+func TestCompressedStream_AStrayQuoteIsAnErrorStreamedAndPlain(t *testing.T) {
+	t.Parallel()
+
+	body := "id,size\n1,plain\n2,5\" pipe\n" + strings.Repeat("3,plain\n", 3000)
+	run := func(src streamio.Source, extra ...streamio.Option) error {
+		_, err := streamio.ProcessReaderAt(context.Background(), src,
+			func(context.Context, []byte) error { return nil },
+			append([]streamio.Option{streamio.WithCSVHasHeader(true)}, extra...)...)
+		return err
+	}
+
+	require.Error(t, run(sourceOf("in.csv", []byte(body))))
+	for _, workers := range []int{1, 4} {
+		err := run(sourceOf("in.csv.gz", compressWith(t, codecs()["gzip"], body)),
+			streamio.WithParallelWorkers(workers), streamio.WithChunkSize(512),
+			options.WithDecompressMemoryLimit(smallMemoryLimit))
+		require.Error(t, err, "workers=%d", workers)
 	}
 }

@@ -83,11 +83,19 @@ flowchart LR
     W3 --> M
 ```
 
-The splitter is the one serial step. A worker that has finished its chunk reads and cuts the next one under a lock,
-while the others decode, so memory stays near `workers x chunk size` (4 MiB by default; the first chunks are
-smaller so the first rows are quick). A row longer than 256 MiB fails instead of exhausting memory. If the stream
-is damaged, the rows decoded before it are delivered and the error names the object; with more than one worker, the
-chunks still in flight when the error is raised may not be.
+The splitter is the one serial step. A worker that has finished its chunk reads and cuts the next one while the
+others decode, and workers that are waiting give up as soon as the run is cancelled. Besides the first 64 MiB of the
+decompressed data, which is held in memory while the stream starts, memory stays near `workers x chunk size` (4 MiB
+by default, plus each worker's read buffer; the first chunks are smaller so the first rows are quick). A read that
+is already blocked on a slow source is not interrupted, so cancelling waits for it to return.
+
+Limits and failures:
+
+- A row longer than 256 MiB fails instead of exhausting memory. A quote inside an unquoted CSV field (`5" pipe`) is a
+  parse error for a file and for a stream; a stream looks for the end of that row first, so it can buffer up to this
+  limit before it fails.
+- If the stream is damaged, the rows decoded before it are delivered and the error names the object; with more than
+  one worker, the chunks still in flight when the error is raised may not be.
 
 ## 3. The record path
 

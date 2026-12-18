@@ -100,7 +100,7 @@ func (d *recordDecoder) DecodeNext(ctx context.Context, batch []record.Record) (
 		}
 
 		if d.rows == nil {
-			opened, err := d.openNextChunk()
+			opened, err := d.openNextChunk(ctx)
 			if err != nil {
 				return n, err
 			}
@@ -136,10 +136,10 @@ func (d *recordDecoder) DecodeNext(ctx context.Context, batch []record.Record) (
 
 // openNextChunk claims the next unclaimed chunk and opens a row reader over it, reporting false
 // when the input is exhausted.
-func (d *recordDecoder) openNextChunk() (bool, error) {
-	rows, chunkIdx, ok, err := d.s.nextChunkRows(d.br)
+func (d *recordDecoder) openNextChunk(ctx context.Context) (bool, error) {
+	rows, _, ok, err := d.s.nextChunkRows(ctx, d.br)
 	if err != nil {
-		return false, fmt.Errorf("csv %s: chunk %d: %w", d.s.name, chunkIdx, err)
+		return false, err
 	}
 	if !ok {
 		return false, nil
@@ -213,11 +213,12 @@ type csvRowReader struct {
 	stop    int64         // InputOffset value past which no further row is claimed.
 }
 
-// nextChunkRows claims the next chunk and opens a row reader over it, with the chunk's index for errors. The bool is
+// nextChunkRows claims the next chunk and opens a row reader over it, with the chunk's index. An error is already
+// labelled with the input's name. The bool is
 // false once the input is exhausted. A streamed chunk holds whole rows, so it is read to its end.
-func (s *sharedState) nextChunkRows(reuse *bufio.Reader) (*csvRowReader, int64, bool, error) {
+func (s *sharedState) nextChunkRows(ctx context.Context, reuse *bufio.Reader) (*csvRowReader, int64, bool, error) {
 	if s.feed != nil {
-		c, idx, ok, err := s.nextFeedChunk()
+		c, idx, ok, err := s.nextFeedChunk(ctx)
 		if !ok || err != nil {
 			return nil, idx, false, err
 		}
@@ -230,7 +231,10 @@ func (s *sharedState) nextChunkRows(reuse *bufio.Reader) (*csvRowReader, int64, 
 		return nil, 0, false, nil
 	}
 	rows, err := s.openChunkRows(idx, start, reuse)
-	return rows, idx, err == nil, err
+	if err != nil {
+		return nil, idx, false, fmt.Errorf("csv %s: chunk %d: %w", s.name, idx, err)
+	}
+	return rows, idx, true, nil
 }
 
 // newRowReader returns a row reader over br.

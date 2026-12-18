@@ -3,7 +3,9 @@ package csvio
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -67,11 +69,11 @@ func (c *chunkLines) finish() {
 	}
 }
 
-// nextChunkLines claims the next chunk and opens an iterator over its physical lines, with the chunk's index for
-// errors. The bool is false once the input is exhausted.
-func (s *sharedState) nextChunkLines(reuse *bufio.Reader) (*chunkLines, int64, bool, error) {
+// nextChunkLines claims the next chunk and opens an iterator over its physical lines, with the chunk's index. An
+// error is already labelled with the input's name. The bool is false once the input is exhausted.
+func (s *sharedState) nextChunkLines(ctx context.Context, reuse *bufio.Reader) (*chunkLines, int64, bool, error) {
 	if s.feed != nil {
-		c, idx, ok, err := s.nextFeedChunk()
+		c, idx, ok, err := s.nextFeedChunk(ctx)
 		if !ok || err != nil {
 			return nil, idx, false, err
 		}
@@ -84,7 +86,10 @@ func (s *sharedState) nextChunkLines(reuse *bufio.Reader) (*chunkLines, int64, b
 		return nil, 0, false, nil
 	}
 	lines, err := s.openChunk(idx, start, reuse)
-	return lines, idx, err == nil, err
+	if err != nil {
+		return nil, idx, false, fmt.Errorf("csv %s: chunk %d: %w", s.name, idx, err)
+	}
+	return lines, idx, true, nil
 }
 
 // next returns this chunk's next physical line, including its original line ending exactly as read

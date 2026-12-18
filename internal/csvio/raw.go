@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 
 	"github.com/AlexAslan/streamio/internal/formatio"
@@ -45,9 +44,9 @@ func (r *rawSource) DecodeRaw(ctx context.Context, out chan<- [][]byte, stats *p
 			return err
 		}
 
-		lines, idx, ok, err := r.s.nextChunkLines(br)
+		lines, _, ok, err := r.s.nextChunkLines(ctx, br)
 		if err != nil {
-			return fmt.Errorf("csv %s: chunk %d: %w", r.s.name, idx, err)
+			return err
 		}
 		if !ok {
 			return nil

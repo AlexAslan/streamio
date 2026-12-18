@@ -4,6 +4,7 @@ package streamsplit
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -44,15 +45,17 @@ type Config struct {
 // Splitter reads a stream and hands out row-aligned chunks. It is safe for concurrent use: each call to Next gives
 // one caller the next chunk.
 type Splitter struct {
-	r     io.Reader
-	err   error
-	pool  sync.Pool
+	pool sync.Pool
+	r    io.Reader
+	// err is the stream's end or failure, once it has happened.
+	err error
+	// turn is a one-slot semaphore, a lock a waiting caller can give up on when its context ends.
+	turn  chan struct{}
 	name  string
 	carry []byte
 	cfg   Config
 	// chunks counts the chunks handed out, to ramp their size.
 	chunks int
-	mu     sync.Mutex
 }
 
 // Chunk is a run of whole rows. Its Data is valid until Release.
@@ -68,7 +71,7 @@ func New(r io.Reader, cfg Config) *Splitter {
 	if cfg.MaxRow <= 0 {
 		cfg.MaxRow = DefaultMaxRow
 	}
-	return &Splitter{r: r, cfg: cfg, name: cfg.Name}
+	return &Splitter{r: r, cfg: cfg, name: cfg.Name, turn: make(chan struct{}, 1)}
 }
 
 // Release gives the chunk's buffer back for reuse. Data must not be used afterwards.
@@ -84,10 +87,15 @@ func (c *Chunk) Release() {
 }
 
 // Next returns the next chunk, or io.EOF after the last one. When the stream fails, the rows read before the failure
-// come first as a chunk, then every later call returns the error.
-func (s *Splitter) Next() (*Chunk, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// come first as a chunk, then every later call returns the error. A caller waiting its turn behind a slow read
+// returns ctx's error when ctx ends; the read itself is not interrupted.
+func (s *Splitter) Next(ctx context.Context) (*Chunk, error) {
+	select {
+	case s.turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err() //nolint:wrapcheck // the caller's own cancellation, passed through
+	}
+	defer func() { <-s.turn }()
 
 	if s.err != nil && len(s.carry) == 0 {
 		return nil, s.err

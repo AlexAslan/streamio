@@ -163,6 +163,7 @@ func OpenStreaming(
 	return spooled, rel, false, spoolErr
 }
 
+// spool writes head followed by the rest of in to a temp file and returns it as a Source.
 func spool(head *bytes.Buffer, in io.Reader, name string) (options.Source, func() error, error) {
 	f, err := os.CreateTemp("", "streamio-decompressed-*")
 	if err != nil {

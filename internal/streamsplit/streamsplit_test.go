@@ -2,6 +2,7 @@ package streamsplit_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,7 +26,7 @@ func drain(tb testing.TB, s *streamsplit.Splitter) ([]string, error) {
 	tb.Helper()
 	var chunks []string
 	for {
-		c, err := s.Next()
+		c, err := s.Next(context.Background())
 		if err != nil {
 			return chunks, err
 		}
@@ -58,7 +60,7 @@ func TestSplitter_AFinalRowWithoutANewlineIsKept(t *testing.T) {
 func TestSplitter_EmptyInputIsEOF(t *testing.T) {
 	t.Parallel()
 
-	_, err := streamsplit.New(strings.NewReader(""), streamsplit.Config{ChunkSize: 8}).Next()
+	_, err := streamsplit.New(strings.NewReader(""), streamsplit.Config{ChunkSize: 8}).Next(context.Background())
 	require.ErrorIs(t, err, io.EOF)
 }
 
@@ -109,11 +111,11 @@ func TestSplitter_ARowOverTheLimitFails(t *testing.T) {
 
 	s := streamsplit.New(strings.NewReader(strings.Repeat("x", 5000)),
 		streamsplit.Config{Name: "obj.csv", ChunkSize: 16, MaxRow: 1024})
-	_, err := s.Next()
+	_, err := s.Next(context.Background())
 	require.ErrorIs(t, err, streamsplit.ErrRowTooLong)
 	assert.Contains(t, err.Error(), "obj.csv")
 
-	_, again := s.Next()
+	_, again := s.Next(context.Background())
 	require.ErrorIs(t, again, streamsplit.ErrRowTooLong, "the error is sticky")
 }
 
@@ -134,7 +136,7 @@ func TestSplitter_AReadErrorDeliversTheRowsBeforeItThenFails(t *testing.T) {
 func TestSplitter_AStuckReaderFails(t *testing.T) {
 	t.Parallel()
 
-	_, err := streamsplit.New(stuck{}, streamsplit.Config{ChunkSize: 8}).Next()
+	_, err := streamsplit.New(stuck{}, streamsplit.Config{ChunkSize: 8}).Next(context.Background())
 	require.ErrorIs(t, err, io.ErrNoProgress)
 }
 
@@ -172,7 +174,7 @@ func TestSplitter_ConcurrentCallersSeeEveryRowOnce(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for {
-				c, err := s.Next()
+				c, err := s.Next(context.Background())
 				if err != nil {
 					return
 				}
@@ -241,4 +243,77 @@ func TestSplitter_ChunksStartSmallAndGrowToTheChunkSize(t *testing.T) {
 	assert.Less(t, len(chunks[0]), 300<<10, "the first rows come after a short read")
 	assert.Greater(t, len(chunks[1]), len(chunks[0]))
 	assert.Equal(t, input, strings.Join(chunks, ""))
+}
+
+func TestSplitter_ACallerWaitingBehindASlowReadStopsWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	s := streamsplit.New(blocking{release: release}, streamsplit.Config{ChunkSize: 8})
+
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		close(started)
+		_, err := s.Next(context.Background())
+		done <- err
+	}()
+	<-started
+	time.Sleep(50 * time.Millisecond) // let the first caller take its turn and block in Read
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := s.Next(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	close(release)
+	require.ErrorIs(t, <-done, io.EOF)
+}
+
+// blocking is a reader that blocks until release is closed, then ends.
+type blocking struct{ release chan struct{} }
+
+func (b blocking) Read([]byte) (int, error) {
+	<-b.release
+	return 0, io.EOF
+}
+
+func TestCarrier_ReadAt(t *testing.T) {
+	t.Parallel()
+
+	c := &streamsplit.Carrier{Head: []byte("abcdef")}
+	p := make([]byte, 4)
+	n, err := c.ReadAt(p, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "abcd", string(p[:n]))
+
+	n, err = c.ReadAt(p, 4)
+	require.ErrorIs(t, err, io.EOF)
+	assert.Equal(t, "ef", string(p[:n]))
+
+	_, err = c.ReadAt(p, 6)
+	require.ErrorIs(t, err, io.EOF, "at the end of the head")
+
+	_, err = c.ReadAt(p, 7)
+	require.ErrorIs(t, err, streamsplit.ErrStreamOnly, "past the head")
+}
+
+func TestSplitter_AStrayQuoteInAnUnquotedFieldKeepsTheRestInOneRowUpToTheLimit(t *testing.T) {
+	t.Parallel()
+
+	// An odd quote count means "still inside a quoted field", so no later newline is a row end. The splitter cannot
+	// tell this from a long quoted field; it fails at the row limit instead of buffering the whole input.
+	input := "id,size\n1,5\" pipe\n" + strings.Repeat("2,plain\n", 1000)
+	s := streamsplit.New(strings.NewReader(input),
+		streamsplit.Config{Name: "pipes.csv", ChunkSize: 64, MaxRow: 512, QuoteAware: true})
+
+	rows, err := drain(t, s)
+	require.ErrorIs(t, err, streamsplit.ErrRowTooLong)
+	assert.Equal(t, []string{"id,size\n"}, rows, "the rows before the stray quote are delivered")
+
+	// Without the limit being hit, the same input comes out whole, and the CSV decoder reports the bare quote.
+	whole, err := drain(t, streamsplit.New(strings.NewReader(input),
+		streamsplit.Config{ChunkSize: 64, QuoteAware: true}))
+	require.ErrorIs(t, err, io.EOF)
+	assert.Equal(t, input, strings.Join(whole, ""))
 }

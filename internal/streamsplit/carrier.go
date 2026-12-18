@@ -24,10 +24,8 @@ func (c *Carrier) ReadAt(p []byte, off int64) (int, error) {
 	}
 	n := copy(p, c.Head[off:])
 	if n < len(p) {
-		if off == 0 {
-			return n, io.EOF
-		}
-		return n, ErrStreamOnly
+		// The sniff reads the head, which is the whole of what it can see: a short read is the end of it.
+		return n, io.EOF
 	}
 	return n, nil
 }

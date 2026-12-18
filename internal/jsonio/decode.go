@@ -27,9 +27,9 @@ func (d *chunkDecoder) Decode(ctx context.Context, out chan<- [][]byte, stats *p
 			return err
 		}
 
-		lines, chunkIdx, ok, err := d.s.nextChunkLines(d.br)
+		lines, chunkIdx, ok, err := d.s.nextChunkLines(ctx, d.br)
 		if err != nil {
-			return fmt.Errorf("ndjson %s: chunk %d: %w", d.s.name, chunkIdx, err)
+			return err
 		}
 		if !ok {
 			return nil

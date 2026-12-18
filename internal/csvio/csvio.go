@@ -8,6 +8,7 @@ package csvio
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -104,7 +105,7 @@ func (s *sharedState) openStreamed(cfg options.Config, src options.Source, strea
 	s.feed = streamsplit.New(stream, streamsplit.Config{Name: src.Name, ChunkSize: s.chunkSize, QuoteAware: true})
 
 	if cfg.CSV.HasHeader {
-		first, err := s.feed.Next()
+		first, err := s.feed.Next(context.Background())
 		if err != nil {
 			return nil, fmt.Errorf("csv header: %w", err)
 		}
@@ -133,15 +134,15 @@ func (s *sharedState) openStreamed(cfg options.Config, src options.Source, strea
 
 // nextFeedChunk returns the next row-aligned chunk of a streamed input and its index, or false once the stream is
 // spent. The first call returns what is left of the chunk the header was read from.
-func (s *sharedState) nextFeedChunk() (*streamsplit.Chunk, int64, bool, error) {
+func (s *sharedState) nextFeedChunk(ctx context.Context) (*streamsplit.Chunk, int64, bool, error) {
 	c := s.pending.Swap(nil)
 	if c == nil {
 		var err error
-		if c, err = s.feed.Next(); err != nil {
+		if c, err = s.feed.Next(ctx); err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil, 0, false, nil
 			}
-			return nil, 0, false, err
+			return nil, 0, false, fmt.Errorf("csv %s: %w", s.name, err)
 		}
 	}
 	return c, s.nextChunk.Add(1) - 1, true, nil

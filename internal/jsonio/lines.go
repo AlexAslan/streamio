@@ -3,7 +3,9 @@ package jsonio
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -59,17 +61,18 @@ func (c *chunkLines) finish() {
 	}
 }
 
-// nextChunkLines claims the next chunk and opens an iterator over its lines, with the chunk's index for errors. The
+// nextChunkLines claims the next chunk and opens an iterator over its lines, with the chunk's index. An error is
+// already labelled with the input's name. The
 // bool is false once the input is exhausted. A streamed input hands over the next row-aligned chunk instead of a
 // byte range, so there is no boundary to resolve and the chunk is read to its end.
-func (s *sharedState) nextChunkLines(reuse *bufio.Reader) (*chunkLines, int64, bool, error) {
+func (s *sharedState) nextChunkLines(ctx context.Context, reuse *bufio.Reader) (*chunkLines, int64, bool, error) {
 	if s.feed != nil {
-		c, err := s.feed.Next()
+		c, err := s.feed.Next(ctx)
 		if errors.Is(err, io.EOF) {
 			return nil, 0, false, nil
 		}
 		if err != nil {
-			return nil, 0, false, err
+			return nil, 0, false, fmt.Errorf("ndjson %s: %w", s.name, err)
 		}
 		idx := s.nextChunk.Add(1) - 1
 		br := s.readerOver(reuse, bytes.NewReader(c.Data), int64(len(c.Data)))
@@ -81,7 +84,10 @@ func (s *sharedState) nextChunkLines(reuse *bufio.Reader) (*chunkLines, int64, b
 		return nil, 0, false, nil
 	}
 	lines, err := s.openChunk(idx, start, reuse)
-	return lines, idx, err == nil, err
+	if err != nil {
+		return nil, idx, false, fmt.Errorf("ndjson %s: chunk %d: %w", s.name, idx, err)
+	}
+	return lines, idx, true, nil
 }
 
 // next returns this chunk's next non-empty line, stripped of its line ending, or io.EOF once the
