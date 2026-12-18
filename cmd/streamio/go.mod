@@ -3,7 +3,7 @@ module github.com/AlexAslan/streamio/cmd/streamio
 go 1.27
 
 require (
-	github.com/AlexAslan/streamio v0.1.0
+	github.com/AlexAslan/streamio v0.2.0
 	github.com/AlexAslan/streamio/objectio v0.0.1
 	github.com/andybalholm/brotli v1.3.0
 	github.com/klauspost/compress v1.21.0
