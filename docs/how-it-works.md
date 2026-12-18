@@ -85,7 +85,7 @@ flowchart LR
 
 The splitter is the one serial step. A worker that has finished its chunk reads and cuts the next one while the
 others decode, and workers that are waiting give up as soon as the run is cancelled. Memory stays near
-`workers x chunk size` (4 MiB by default, plus each worker's read buffer; the first chunks are smaller so the first
+`workers x chunk size` (1 MiB by default, plus each worker's read buffer; the first chunks are smaller so the first
 rows are quick). A read that
 is already blocked on a slow source is not interrupted, so cancelling waits for it to return.
 

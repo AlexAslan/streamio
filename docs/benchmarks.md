@@ -145,28 +145,31 @@ before streaming), *streamed* decodes while it decompresses.
 
 | Codec | buffered | spooled | streamed | first row, buffered | first row, streamed |
 |---|---|---|---|---|---|
-| gzip | 1,590 | 1,175 | 1,612 | 6.3 ms | 0.25 ms |
-| zstd | 2,095 | 1,425 | 2,081 | 4.9 ms | 0.34 ms |
-| lz4 | 2,761 | 1,577 | 2,260 | 3.7 ms | 1.0 ms |
-| snappy | 1,801 | 1,373 | 2,068 | 5.1 ms | 0.23 ms |
-| brotli | 1,266 | 982 | 1,314 | 8.2 ms | 0.92 ms |
-| xz | 261 | 249 | 273 | 46 ms | 6.4 ms |
+| gzip | 1,590 | 1,175 | 1,899 | 6.3 ms | 0.23 ms |
+| zstd | 2,095 | 1,425 | 2,932 | 4.9 ms | 0.30 ms |
+| lz4 | 2,761 | 1,577 | 2,890 | 3.7 ms | 0.96 ms |
+| snappy | 1,801 | 1,373 | 2,536 | 5.1 ms | 0.20 ms |
+| brotli | 1,266 | 982 | 1,479 | 8.2 ms | 0.94 ms |
+| xz | 261 | 249 | 282 | 46 ms | 6.4 ms |
 
 **CSV** (TSV is within a few percent of it):
 
 | Codec | buffered | spooled | streamed | first row, buffered | first row, streamed |
 |---|---|---|---|---|---|
-| gzip | 617 | 484 | 306 | 5.2 ms | 0.63 ms |
-| zstd | 714 | 551 | 326 | 3.9 ms | 0.86 ms |
-| lz4 | 744 | 594 | 323 | 3.7 ms | 1.7 ms |
-| snappy | 702 | 571 | 333 | 3.5 ms | 0.55 ms |
-| brotli | 505 | 428 | 276 | 8.3 ms | 1.5 ms |
-| xz | 177 | 165 | 139 | 39 ms | 6.5 ms |
+| gzip | 617 | 484 | 665 | 5.2 ms | 0.70 ms |
+| zstd | 714 | 551 | 752 | 3.9 ms | 1.0 ms |
+| lz4 | 744 | 594 | 768 | 3.7 ms | 2.0 ms |
+| snappy | 702 | 571 | 770 | 3.5 ms | 0.67 ms |
+| brotli | 505 | 428 | 560 | 8.3 ms | 1.6 ms |
+| xz | 177 | 165 | 179 | 39 ms | 6.4 ms |
 
-What it shows: streaming starts delivering rows 2 to 25 times sooner than the other modes, beats spooling in every case, and for
-NDJSON stays within about 20% of buffering (equal for most codecs). For CSV and TSV at this size it is about half as fast as buffering. A likely reason, not yet tested:
-a 16 MB input is only a few chunks, so most of the 16 workers sit idle, and cutting a chunk (the quote-aware scan) is
-one thread. The large-scale table below shows whether the gap closes with size.
+What it shows: streaming starts delivering rows 2 to 25 times sooner than the other modes, and is at least as fast as
+buffering in every cell, with spooling slowest. The streamed columns were measured after the chunk size for a stream
+was cut from 4 MiB to 1 MiB. At 4 MiB a 16 MB input was only a handful of chunks, too few to keep 16 workers busy, and
+CSV and TSV streamed at about half the speed of buffering (gzip CSV 306 MB/s against 617). Sweeping the chunk size on
+that case gave 850 MB/s at 256 KiB, 770 at 512 KiB, 670 at 1 MiB, 480 at 2 MiB and 315 at 4 MiB; at 2,000,000 rows 1 MiB
+is the best or level, and with 1 or 4 workers it is no worse. NDJSON is limited by inflate speed (about 2,000 MB/s for
+gzip here), so it barely depends on the chunk size.
 
 Compressed Parquet cannot stream, so it is held in memory or spooled: gzip 631 MB/s buffered and 512 spooled, zstd 724
 and 565.
@@ -322,13 +325,12 @@ memory limit a buffered input spills to a temp file, so *buffered* and *spooled*
 
 | Codec | Format | buffered | spooled | streamed | first row, buffered | first row, streamed |
 |---|---|---|---|---|---|---|
-| gzip | NDJSON | 1,333 | 1,291 | 2,077 | 167 ms | 0.27 ms |
-| gzip | CSV | 803 | 765 | 1,432 | 121 ms | 0.59 ms |
-| zstd | NDJSON | 1,888 | 1,736 | 3,689 | 112 ms | 0.27 ms |
-| zstd | CSV | 966 | 946 | 1,645 | 86 ms | 0.59 ms |
+| gzip | NDJSON | 1,333 | 1,291 | 2,056 | 167 ms | 0.73 ms |
+| gzip | CSV | 803 | 765 | 1,587 | 121 ms | 0.67 ms |
+| zstd | NDJSON | 1,888 | 1,736 | 3,555 | 112 ms | 0.27 ms |
+| zstd | CSV | 966 | 946 | 1,792 | 86 ms | 0.61 ms |
 
-Streaming wins at this size for every format, CSV and TSV included: the half-speed gap in the smaller table above is a
-property of short inputs, where there are too few chunks to keep the workers busy. zstd decodes independent frames
+Streaming wins at this size for every format, CSV and TSV included. zstd decodes independent frames
 concurrently when it is streamed, which is why its NDJSON number is so far ahead.
 
 **CLI, 10,000,000 rows:**
