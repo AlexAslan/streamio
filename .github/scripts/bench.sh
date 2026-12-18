@@ -27,13 +27,21 @@ count=${BENCH_COUNT:-6}
 micro_time=${BENCH_MICRO_TIME:-200ms}
 kinds=${BENCH_KINDS:-micro e2e}
 
-# go test also prints the log lines of the code under test (BenchmarkE2E_Convert's runConvert, for one), each prefixed
-# with the current benchmark's name and a tab, which benchstat cannot parse. A real result line's second tab-separated
-# field is always the iteration count, a bare integer; a log line's is its text. So only lines of the first kind pass.
+# go test also prints the log lines of the code under test (BenchmarkE2E_Convert's runConvert, for one). A log line
+# arrives prefixed with the current benchmark's name and a tab, which benchstat cannot parse, and it splits the result
+# that follows: the name and the log text on one line, then the numbers ("<spaces>1<tab>424917 ns/op ...") on the next,
+# with no name. A real result line's second tab-separated field is always the iteration count, a bare integer; a log
+# line's is its text. So the filter keeps the first kind, drops the second, and puts the name back on the numbers that a
+# log line cut off.
 filter() {
   awk -F'\t' '
     /^(goos|goarch|pkg|cpu|PASS|FAIL|ok[[:space:]])/ { print; next }
-    /^Benchmark/ { if (NF >= 2 && $2 ~ /^[[:space:]]*[0-9]+[[:space:]]*$/) print }
+    /^Benchmark/ {
+      if (NF >= 2 && $2 ~ /^[[:space:]]*[0-9]+[[:space:]]*$/) { print; pending = "" }
+      else { pending = $1 }
+      next
+    }
+    pending != "" && /^[[:space:]]+[0-9]+\t/ { print pending "\t" $0; pending = "" }
   '
 }
 
