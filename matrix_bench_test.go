@@ -180,6 +180,37 @@ func BenchmarkE2E_Profile(b *testing.B) {
 	}
 }
 
+// repeatedDistinct is how many distinct ids and messages BenchmarkE2E_ProfileRepeated's files hold.
+const repeatedDistinct = 1000
+
+// BenchmarkE2E_ProfileRepeated is BenchmarkE2E_Profile on Parquet and Arrow files whose columns hold few distinct
+// values, the case where counting is cheap and reading dominates.
+func BenchmarkE2E_ProfileRepeated(b *testing.B) {
+	rows := matrixRows()
+	for _, f := range []benchdata.Format{benchdata.Parquet, benchdata.Arrow} {
+		path := benchdata.RepeatedFile(b, f, rows, repeatedDistinct)
+		for _, route := range []struct {
+			name string
+			opts []streamio.Option
+		}{{"records", []streamio.Option{forceRecords()}}, {"columns", nil}} {
+			b.Run(fmt.Sprintf("%s/%s", f, route.name), func(b *testing.B) {
+				opts := append([]streamio.Option{streamio.WithParallelWorkers(runtime.NumCPU())}, readOptions(f)...)
+				b.SetBytes(fileSize(b, path))
+				b.ReportAllocs()
+				for b.Loop() {
+					p, err := streamio.ProfileFile(context.Background(), path, append(opts, route.opts...)...)
+					if err != nil {
+						b.Fatalf("ProfileFile: %v", err)
+					}
+					if p.Records != int64(rows) {
+						b.Fatalf("Records = %d, want %d", p.Records, rows)
+					}
+				}
+			})
+		}
+	}
+}
+
 type rowCount struct{ n *atomic.Int64 }
 
 func (c rowCount) Consume(batch []record.Record) error {
