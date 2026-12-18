@@ -102,8 +102,8 @@ func WithParallelWorkers(n int) Option {
 	return options.WithParallelWorkers(n)
 }
 
-// WithChunkSize sets the fixed work-queue chunk size, in bytes, used to split NDJSON input across
-// workers. n<=0 falls back to the default.
+// WithChunkSize sets the chunk size, in bytes, used to split NDJSON, CSV and TSV input across workers, and to
+// cut a streamed compressed input. n<=0 falls back to the default.
 func WithChunkSize(n int) Option {
 	return options.WithChunkSize(n)
 }

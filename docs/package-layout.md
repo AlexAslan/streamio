@@ -19,6 +19,9 @@ streamio/
     ├── record/            Record, Field, Value, Kind, Semantic — the canonical cross-format row
     ├── rangeio/           ReaderAt over byte-range fetches: block cache, read-ahead, retries (see remote.md)
     ├── objectio/          separate module: HTTPS, plus providers/{aws,gcp,azure} for rangeio (see objectio.md)
+    ├── decompress/        gzip/zstd/xz/lz4/snappy/brotli/bzip2 readers; OpenStreaming buffers, spools or streams
+    ├── streamsplit/       Splitter: cuts a decompressed stream into row-aligned chunks for the workers;
+    │                      Carrier: how a streamed input travels in a Source (see how-it-works.md)
     ├── pool/
     │   ├── pool.go        RunRaw + the decode/dispatch worker pool skeleton both routes share
     │   └── records.go     RunRecords: the generic decode→encode path over that same skeleton
