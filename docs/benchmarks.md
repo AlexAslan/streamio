@@ -61,7 +61,7 @@ format, so a number for NDJSON and one for Parquet describe the same rows.
 | Read each format, raw passthrough and record path | `E2E_Read` | `matrix_bench_test.go` |
 | Write each format | `E2E_Write` | `matrix_bench_test.go` |
 | Filter (`--where`) at 1%, 50% and 99% | `E2E_Filter` | `matrix_bench_test.go` |
-| Profile (`stats`), column and record path | `E2E_Profile` | `matrix_bench_test.go` |
+| Profile (`stats`), column and record path, unique and repeated values | `E2E_Profile`, `E2E_ProfileRepeated` | `matrix_bench_test.go` |
 | `ConsumeColumns` and `ConsumeFile` | `E2E_Consume` | `matrix_bench_test.go` |
 | Compressed text: 6 codecs (not bzip2, which no benchmark can write), 3 formats, 3 modes | `E2E_CompressedInput` | `compressed_bench_test.go` |
 | Compressed Parquet | `E2E_CompressedParquet` | `compressed_bench_test.go` |
@@ -110,16 +110,23 @@ Arrow has no raw advantage here: its raw route still walks the record batches.
 
 Dropping rows early saves the encoder, so the fewer rows pass, the faster the run.
 
-**Profiling and consuming.** Profiling (`stats`) is dominated by counting distinct values, and this dataset has several
-unique columns:
+**Profiling.** `stats` counts distinct values, so how many there are decides the cost. `E2E_Profile` uses the shared
+dataset, whose `id` and `message` are unique in every row; `E2E_ProfileRepeated` repeats them every 1,000 rows. Parquet
+and Arrow run both ways: the column path reads typed vectors, the record path decodes a record per row.
 
-| Input | records MB/s | columns MB/s |
-|---|---|---|
-| NDJSON | 563 | n/a |
-| CSV | 420 | n/a |
-| TSV | 415 | n/a |
-| Parquet | 428 | 304 |
-| Arrow | 496 | 389 |
+| Input | unique values: records MB/s | columns MB/s | repeated values: records MB/s | columns MB/s |
+|---|---|---|---|---|
+| NDJSON | 567 | n/a | n/a | n/a |
+| CSV | 448 | n/a | n/a | n/a |
+| TSV | 431 | n/a | n/a | n/a |
+| Parquet | 446 | 391 | 1,247 | 2,641 |
+| Arrow | 503 | 514 | 1,211 | 3,193 |
+
+With repeated values the column path is 2.1× (Parquet) to 2.6× (Arrow) faster. With every value unique it is level on
+Arrow and about 12% slower on Parquet: it still renders each distinct value to text, which the record path has done
+already. (Before the merge was changed to render straight into the merged table, the unique case was 30% slower than
+records, because every distinct value was inserted twice.) MB/s is of the file's size, and the repeated files are
+smaller, so compare the two columns of one row, not the two halves of the table.
 
 Reading into a consumer that only counts rows shows what the column path saves when no per-row work follows:
 
@@ -127,11 +134,6 @@ Reading into a consumer that only counts rows shows what the column path saves w
 |---|---|---|
 | Parquet | 2,203 | 10,240 |
 | Arrow | 2,032 | 9,857 |
-
-**Worth a follow-up:** on this dataset the profile column path is slower than the record path (about 290 against 415
-MB/s for Parquet over six extra samples), although `AGENTS.md` keeps it as an exception to the one-implementation rule
-on the grounds that reading columns is cheaper. The dataset has two unique columns (`id` and `message`), which may make counting,
-not reading, the cost. A profile of low-cardinality data would settle whether the exception still pays.
 
 ## Compressed input
 

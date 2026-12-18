@@ -355,29 +355,13 @@ func (s *Set) Merge() Profile {
 		out.ColumnsTruncated = out.ColumnsTruncated || c.truncated
 
 		for _, col := range c.cols {
-			counts, _, floor := col.textCounts()
 			m, ok := byName[col.name]
 			if !ok {
-				// The first worker's counts are adopted as they are rather than copied.
-				m = &merged{name: col.name, table: *counts, seen: slices.Repeat([]int64{floor}, counts.size())}
+				m = &merged{name: col.name, table: newTable()}
 				byName[col.name] = m
 				order = append(order, m)
-				m.absorbMeta(col)
-				continue
 			}
-			m.absorbMeta(col)
-			for e := range counts.n {
-				key := counts.key(int32(e))
-				h := counts.hashes[e]
-				if have, slot := m.find(h, key); have >= 0 {
-					m.n[have] += counts.n[e]
-					m.over[have] += counts.over[e]
-					m.seen[have] += floor
-				} else {
-					m.insert(slot, h, key, counts.n[e], counts.over[e])
-					m.seen = append(m.seen, floor)
-				}
-			}
+			m.absorb(col, !ok)
 		}
 	}
 
@@ -393,6 +377,52 @@ func (s *Set) Merge() Profile {
 		out.Columns = append(out.Columns, m.column(s.cfg.TopN, out.Records))
 	}
 	return out
+}
+
+// absorb adds one worker's column to m. The first worker's text counts are adopted as they are rather than copied.
+func (m *merged) absorb(col *column, first bool) {
+	m.absorbMeta(col)
+	if col.render != nil && !col.counts.approximate() {
+		// An exact column of raw values is rendered straight into the merged table: building a text table first would
+		// insert every distinct value twice.
+		m.absorbRendered(col)
+		return
+	}
+
+	counts, _, floor := col.textCounts()
+	if first {
+		m.table, m.seen = *counts, slices.Repeat([]int64{floor}, counts.size())
+		return
+	}
+	for e := range counts.n {
+		key := counts.key(int32(e))
+		h := counts.hashes[e]
+		if have, slot := m.find(h, key); have >= 0 {
+			m.n[have] += counts.n[e]
+			m.over[have] += counts.over[e]
+			m.seen[have] += floor
+		} else {
+			m.insert(slot, h, key, counts.n[e], counts.over[e])
+			m.seen = append(m.seen, floor)
+		}
+	}
+}
+
+// absorbRendered adds an exact column of raw values to m, rendered as text. The column's eviction floor is zero, so
+// no entry is seen late.
+func (m *merged) absorbRendered(col *column) {
+	var scratch []byte
+	for e := range col.counts.n {
+		scratch = col.render.AppendKey(scratch[:0], col.counts.key(int32(e)))
+		h := hashOf(scratch)
+		if have, slot := m.find(h, scratch); have >= 0 {
+			m.n[have] += col.counts.n[e]
+			m.over[have] += col.counts.over[e]
+		} else {
+			m.insert(slot, h, scratch, col.counts.n[e], col.counts.over[e])
+			m.seen = append(m.seen, 0)
+		}
+	}
 }
 
 // absorbMeta adds one worker column's totals to m.
