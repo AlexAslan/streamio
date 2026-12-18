@@ -52,23 +52,27 @@ jobs:
           /tmp/bench.sh bench-head
 
       # Each table is cut to the columns worth reading in a comment (benchstat prints one table per unit, which is far
-      # past GitHub's comment size limit for this many benchmarks), and a table that is still too long is cut with a
-      # note. The full raw output for both runs goes out as a build artifact instead.
+      # past GitHub's comment size limit for this many benchmarks). The two tables share a budget a little under that
+      # limit, 65,536 characters with the template: the end-to-end one is cut first if it must be, the micro one gets
+      # what is left, and a table that is still too long is cut with a note. The full raw output for both runs goes out
+      # as a build artifact instead.
       #
       # The template is rendered by reading each diff straight from disk instead of routing it through the environment:
       # output this large blows past the OS's ARG_MAX for a single exec's environment block.
       - name: Build comment body
         run: |
-          limit=28000
-          benchstat -filter '.unit:(sec/op OR B/op)' bench-base/micro.txt bench-head/micro.txt > bench-micro-diff.txt 2>&1 || true
-          benchstat -filter '.unit:sec/op' bench-base/e2e.txt bench-head/e2e.txt > bench-e2e-diff.txt 2>&1 || true
-          for f in bench-micro-diff.txt bench-e2e-diff.txt; do
-            if [ "$(wc -c < "$f")" -gt "$limit" ]; then
-              head -c "$limit" "$f" > "$f.cut"
-              printf '\n... cut here, the rest is in the bench-comment artifact\n' >> "$f.cut"
-              mv "$f.cut" "$f"
+          budget=62000
+          cut() { # cut <file> <limit>: keep at most <limit> bytes of the file, and say so
+            if [ "$(wc -c < "$1")" -gt "$2" ]; then
+              head -c "$2" "$1" > "$1.cut"
+              printf '\n... cut here, the rest is in the bench-comment artifact\n' >> "$1.cut"
+              mv "$1.cut" "$1"
             fi
-          done
+          }
+          benchstat -filter '.unit:sec/op' bench-base/e2e.txt bench-head/e2e.txt > bench-e2e-diff.txt 2>&1 || true
+          cut bench-e2e-diff.txt $((budget / 2))
+          benchstat -filter '.unit:(sec/op OR B/op)' bench-base/micro.txt bench-head/micro.txt > bench-micro-diff.txt 2>&1 || true
+          cut bench-micro-diff.txt $((budget - $(wc -c < bench-e2e-diff.txt)))
           base_short="${{ github.event.pull_request.base.sha }}"
           head_short="${{ github.event.pull_request.head.sha }}"
 
