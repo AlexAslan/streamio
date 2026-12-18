@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 
 	"github.com/andybalholm/brotli"
@@ -20,10 +21,15 @@ import (
 
 	"github.com/AlexAslan/streamio/internal/options"
 	"github.com/AlexAslan/streamio/internal/sniff"
+	"github.com/AlexAslan/streamio/internal/streamsplit"
 )
 
 // DefaultMemoryLimit is how many decompressed bytes Open keeps in memory before spooling to disk.
 const DefaultMemoryLimit = 64 << 20
+
+// UnknownSize is the Size of a streamed Source, whose length is not known until the stream ends. It is large, not
+// zero, so code that sizes chunks from it still picks its defaults.
+const UnknownSize = int64(math.MaxInt / 2)
 
 // ErrTooLarge is returned when a compressed input expands past the configured size cap.
 var ErrTooLarge = errors.New("streamio: decompressed input exceeds the configured size limit")
@@ -105,7 +111,7 @@ func Open(
 
 // OpenStreaming is Open, except that a result past the memory limit which lim.Stream accepts is not spooled: the
 // returned Source reads the decompressor as it goes, and streamed is true. Such a Source can be read from front to
-// back only (see ForwardReader), so the caller must decode it with one worker and one chunk.
+// back only (see streamsplit.Carrier), so only a decoder that reads a stream can take it.
 func OpenStreaming(
 	ctx context.Context,
 	src options.Source,
@@ -148,8 +154,9 @@ func OpenStreaming(
 
 	if lim.Stream != nil && lim.Stream(mem.Bytes()[:min(mem.Len(), sniff.HeadSize)]) {
 		closeZR = false
-		fr := NewForwardReader(io.MultiReader(&mem, in), src.Name)
-		return options.Source{Reader: fr, Size: UnknownSize, Name: src.Name}, zr.Close, true, nil
+		head := bytes.Clone(mem.Bytes()[:min(mem.Len(), sniff.HeadSize)])
+		carrier := &streamsplit.Carrier{R: io.MultiReader(&mem, in), Head: head}
+		return options.Source{Reader: carrier, Size: UnknownSize, Name: src.Name}, zr.Close, true, nil
 	}
 
 	spooled, rel, spoolErr := spool(&mem, in, src.Name)

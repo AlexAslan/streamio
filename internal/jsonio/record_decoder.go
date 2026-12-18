@@ -136,16 +136,14 @@ func (d *recordDecoder) DecodeNext(ctx context.Context, batch []record.Record) (
 }
 
 // openNextChunk claims the next unclaimed chunk and opens a line iterator over it, reporting false
-// when the file is exhausted.
+// when the input is exhausted.
 func (d *recordDecoder) openNextChunk() (bool, error) {
-	chunkIdx, chunkStart, ok := d.s.claimChunk()
-	if !ok {
-		return false, nil
-	}
-
-	lines, err := d.s.openChunk(chunkIdx, chunkStart, d.br)
+	lines, chunkIdx, ok, err := d.s.nextChunkLines(d.br)
 	if err != nil {
 		return false, fmt.Errorf("ndjson %s: chunk %d: %w", d.s.name, chunkIdx, err)
+	}
+	if !ok {
+		return false, nil
 	}
 
 	d.lines = lines

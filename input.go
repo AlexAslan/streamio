@@ -9,6 +9,7 @@ import (
 	"github.com/AlexAslan/streamio/internal/decompress"
 	"github.com/AlexAslan/streamio/internal/options"
 	"github.com/AlexAslan/streamio/internal/sniff"
+	"github.com/AlexAslan/streamio/internal/streamsplit"
 )
 
 // Compression names the stream compression wrapped around an input file.
@@ -113,10 +114,9 @@ func openInput(ctx context.Context, src Source, cfg *options.Config) (Source, fu
 
 	release := noop
 	name := src.Name
-	streamed := false
 	if comp != CompressionNone {
 		name, _ = sniff.StripCompressionExt(src.Name)
-		dsrc, rel, wasStreamed, derr := decompress.OpenStreaming(ctx, src, comp, decompress.Limits{
+		dsrc, rel, _, derr := decompress.OpenStreaming(ctx, src, comp, decompress.Limits{
 			MaxSize: cfg.MaxDecompressedSize, MemoryLimit: cfg.DecompressMemoryLimit,
 			Stream: func(head []byte) bool { return !cfg.NoStreaming && streamable(head, name, cfg.InputFormat) },
 		})
@@ -124,14 +124,10 @@ func openInput(ctx context.Context, src Source, cfg *options.Config) (Source, fu
 			return Source{}, noop, derr
 		}
 		dsrc.Name = name
-		src, release, streamed = dsrc, rel, wasStreamed
+		src, release = dsrc, rel
 	}
-	if streamed {
-		streamOneChunk(cfg)
-	}
-
 	if cfg.InputFormat != "" {
-		return guardUnlessStreamed(src, streamed), release, nil
+		return guardSize(src), release, nil
 	}
 
 	head, err = readHead(src.Reader, src.Size)
@@ -149,7 +145,7 @@ func openInput(ctx context.Context, src Source, cfg *options.Config) (Source, fu
 			src.Name, hint, format, format)
 	}
 	cfg.InputFormat = format
-	return guardUnlessStreamed(src, streamed), release, nil
+	return guardSize(src), release, nil
 }
 
 // streamable reports whether a compressed input whose decompressed data starts with head may be read as a stream:
@@ -165,26 +161,14 @@ func streamable(head []byte, name string, explicit Format) bool {
 	return format == FormatJSON || format == FormatCSV || format == FormatTSV
 }
 
-// streamOneChunk configures cfg to read a streamed input with one worker and one chunk, which is how the chunked
-// NDJSON, CSV and TSV decoders read a source from front to back: the one chunk covers the whole (unknown) size.
-func streamOneChunk(cfg *options.Config) {
-	cfg.Run.Workers = 1
-	cfg.NDJSON.ChunkSize, cfg.NDJSON.ChunkSizeSet = int(decompress.UnknownSize), true
-}
-
-// guardUnlessStreamed is guardSize for a source of known size. A streamed source has no size to check, and
-// reports a truncated stream itself.
-func guardUnlessStreamed(src Source, streamed bool) Source {
-	if streamed {
-		return src
-	}
-	return guardSize(src)
-}
-
 // guardSize returns src with a reader that fails a read ending before src.Size, so a source that
 // stops early (a dropped connection, a file truncated while being read) is reported as such rather
 // than as a malformed row.
 func guardSize(src Source) Source {
+	// A streamed input has no size to hold it to; its own reads report a stream that ends early.
+	if _, streamed := streamsplit.From(src.Reader); streamed {
+		return src
+	}
 	src.Reader = &sizeGuard{r: src.Reader, size: src.Size, name: src.Name}
 	return src
 }

@@ -7,6 +7,7 @@ package csvio
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 
 	"github.com/AlexAslan/streamio/internal/options"
+	"github.com/AlexAslan/streamio/internal/streamsplit"
 )
 
 // defaultDelimiter is used when cfg.CSV.Delimiter is unset and the format itself doesn't say
@@ -43,6 +45,8 @@ func delimiterFor(cfg options.Config, format options.OutputFormat) rune {
 // way, differing only in what a chunk's rows decode into.
 type sharedState struct {
 	f              io.ReaderAt
+	feed           *streamsplit.Splitter
+	pending        atomic.Pointer[streamsplit.Chunk]
 	name           string
 	header         []string
 	size           int64
@@ -71,6 +75,10 @@ func openShared(cfg options.Config, src options.Source, format options.OutputFor
 	// A buffer larger than a chunk is never filled, and every worker holds one.
 	s.readBufferSize = min(cfg.Run.ReadBufferSize, s.chunkSize)
 
+	if stream, ok := streamsplit.From(src.Reader); ok {
+		return s.openStreamed(cfg, src, stream)
+	}
+
 	if cfg.CSV.HasHeader {
 		header, headerEnd, headerErr := readHeaderLine(src.Reader, s.delimiter)
 		if headerErr != nil {
@@ -86,6 +94,57 @@ func openShared(cfg options.Config, src options.Source, format options.OutputFor
 	}
 
 	return s, nil
+}
+
+// openStreamed sets s up to read src as a stream of row-aligned chunks. The header, if there is one, is the first
+// row of the stream; the rest of the chunk it came in is the first chunk of rows.
+func (s *sharedState) openStreamed(cfg options.Config, src options.Source, stream io.Reader) (*sharedState, error) {
+	s.chunkSize = cfg.StreamChunkSize()
+	s.readBufferSize = min(cfg.Run.ReadBufferSize, s.chunkSize)
+	s.feed = streamsplit.New(stream, streamsplit.Config{Name: src.Name, ChunkSize: s.chunkSize, QuoteAware: true})
+
+	if cfg.CSV.HasHeader {
+		first, err := s.feed.Next()
+		if err != nil {
+			return nil, fmt.Errorf("csv header: %w", err)
+		}
+		r := csv.NewReader(bytes.NewReader(first.Data))
+		r.Comma = s.delimiter
+		r.FieldsPerRecord = -1
+		names, err := r.Read()
+		if err != nil {
+			first.Release()
+			return nil, fmt.Errorf("csv header: %w", err)
+		}
+		s.header = names
+		first.Data = first.Data[r.InputOffset():]
+		if len(first.Data) == 0 {
+			first.Release()
+		} else {
+			s.pending.Store(first)
+		}
+	}
+
+	if cfg.Logger != nil {
+		cfg.Logger.Printf("csv stream %s, delimiter: %q, header: %v", src.Name, s.delimiter, cfg.CSV.HasHeader)
+	}
+	return s, nil
+}
+
+// nextFeedChunk returns the next row-aligned chunk of a streamed input and its index, or false once the stream is
+// spent. The first call returns what is left of the chunk the header was read from.
+func (s *sharedState) nextFeedChunk() (*streamsplit.Chunk, int64, bool, error) {
+	c := s.pending.Swap(nil)
+	if c == nil {
+		var err error
+		if c, err = s.feed.Next(); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, 0, false, nil
+			}
+			return nil, 0, false, err
+		}
+	}
+	return c, s.nextChunk.Add(1) - 1, true, nil
 }
 
 // claimChunk claims the next unclaimed chunk from the shared queue, returning its index and start

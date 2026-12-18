@@ -2,6 +2,7 @@ package csvio
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 )
@@ -23,6 +24,9 @@ import (
 // encoding/csv in one pass.
 type chunkLines struct {
 	br *bufio.Reader
+
+	// release gives the chunk's buffer back once its last line has been read; nil for a chunk of a file.
+	release func()
 
 	// bytesRead counts from the chunk's start, including the bytes the boundary resolution
 	// consumed before the first line of this chunk's body.
@@ -55,6 +59,34 @@ func (s *sharedState) openChunk(chunkIdx, chunkStart int64, reuse *bufio.Reader)
 	}, nil
 }
 
+// finish releases the chunk's buffer, once.
+func (c *chunkLines) finish() {
+	if c.release != nil {
+		c.release()
+		c.release = nil
+	}
+}
+
+// nextChunkLines claims the next chunk and opens an iterator over its physical lines, with the chunk's index for
+// errors. The bool is false once the input is exhausted.
+func (s *sharedState) nextChunkLines(reuse *bufio.Reader) (*chunkLines, int64, bool, error) {
+	if s.feed != nil {
+		c, idx, ok, err := s.nextFeedChunk()
+		if !ok || err != nil {
+			return nil, idx, false, err
+		}
+		br := s.readerOver(reuse, bytes.NewReader(c.Data), int64(len(c.Data)))
+		return &chunkLines{br: br, chunkSize: int64(len(c.Data)), isLast: true, release: c.Release}, idx, true, nil
+	}
+
+	idx, start, ok := s.claimChunk()
+	if !ok {
+		return nil, 0, false, nil
+	}
+	lines, err := s.openChunk(idx, start, reuse)
+	return lines, idx, err == nil, err
+}
+
 // next returns this chunk's next physical line, including its original line ending exactly as read
 // (so the raw-passthrough contract of reproducing the input's own bytes actually holds when
 // dispatched lines are concatenated back to back with no separator of their own — see
@@ -63,6 +95,7 @@ func (s *sharedState) openChunk(chunkIdx, chunkStart int64, reuse *bufio.Reader)
 // returned slice is freshly allocated per line by bufio and is the caller's.
 func (c *chunkLines) next() ([]byte, error) {
 	if c.eof || (c.bytesRead >= c.chunkSize && !c.isLast) {
+		c.finish()
 		return nil, io.EOF
 	}
 
@@ -74,6 +107,7 @@ func (c *chunkLines) next() ([]byte, error) {
 	if errors.Is(err, io.EOF) {
 		c.eof = true
 		if len(raw) == 0 {
+			c.finish()
 			return nil, io.EOF
 		}
 	}

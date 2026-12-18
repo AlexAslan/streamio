@@ -2,11 +2,13 @@ package csvio
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/options"
@@ -133,16 +135,14 @@ func (d *recordDecoder) DecodeNext(ctx context.Context, batch []record.Record) (
 }
 
 // openNextChunk claims the next unclaimed chunk and opens a row reader over it, reporting false
-// when the file is exhausted.
+// when the input is exhausted.
 func (d *recordDecoder) openNextChunk() (bool, error) {
-	chunkIdx, chunkStart, ok := d.s.claimChunk()
-	if !ok {
-		return false, nil
-	}
-
-	rows, err := d.s.openChunkRows(chunkIdx, chunkStart, d.br)
+	rows, chunkIdx, ok, err := d.s.nextChunkRows(d.br)
 	if err != nil {
 		return false, fmt.Errorf("csv %s: chunk %d: %w", d.s.name, chunkIdx, err)
+	}
+	if !ok {
+		return false, nil
 	}
 
 	d.rows = rows
@@ -207,9 +207,39 @@ func (s *sharedState) ensureHeader(fieldCount int) []string {
 // row this reader finishes past its nominal end is the same row the next chunk's reader would
 // otherwise have had to skip past.
 type csvRowReader struct {
-	r    *csv.Reader
-	br   *bufio.Reader // the read buffer r drains, handed back so the decoder can reuse it.
-	stop int64         // InputOffset value past which no further row is claimed.
+	r       *csv.Reader
+	br      *bufio.Reader // the read buffer r drains, handed back so the decoder can reuse it.
+	release func()        // gives the chunk's buffer back once its last row is read; nil for a chunk of a file.
+	stop    int64         // InputOffset value past which no further row is claimed.
+}
+
+// nextChunkRows claims the next chunk and opens a row reader over it, with the chunk's index for errors. The bool is
+// false once the input is exhausted. A streamed chunk holds whole rows, so it is read to its end.
+func (s *sharedState) nextChunkRows(reuse *bufio.Reader) (*csvRowReader, int64, bool, error) {
+	if s.feed != nil {
+		c, idx, ok, err := s.nextFeedChunk()
+		if !ok || err != nil {
+			return nil, idx, false, err
+		}
+		br := s.readerOver(reuse, bytes.NewReader(c.Data), int64(len(c.Data)))
+		return s.newRowReader(br, math.MaxInt64, c.Release), idx, true, nil
+	}
+
+	idx, start, ok := s.claimChunk()
+	if !ok {
+		return nil, 0, false, nil
+	}
+	rows, err := s.openChunkRows(idx, start, reuse)
+	return rows, idx, err == nil, err
+}
+
+// newRowReader returns a row reader over br.
+func (s *sharedState) newRowReader(br *bufio.Reader, stop int64, release func()) *csvRowReader {
+	cr := csv.NewReader(br)
+	cr.Comma = s.delimiter
+	cr.FieldsPerRecord = -1
+	cr.ReuseRecord = true
+	return &csvRowReader{r: cr, br: br, stop: stop, release: release}
 }
 
 // openChunkRows opens a csvRowReader over chunk chunkIdx, starting at chunkStart.
@@ -219,16 +249,7 @@ func (s *sharedState) openChunkRows(chunkIdx, chunkStart int64, reuse *bufio.Rea
 		return nil, err
 	}
 
-	cr := csv.NewReader(br)
-	cr.Comma = s.delimiter
-	cr.FieldsPerRecord = -1
-	cr.ReuseRecord = true
-
-	return &csvRowReader{
-		r:    cr,
-		br:   br,
-		stop: int64(s.chunkSize) - boundaryBytesRead,
-	}, nil
+	return s.newRowReader(br, int64(s.chunkSize)-boundaryBytesRead, nil), nil
 }
 
 // next returns this chunk's next row, or io.EOF once the chunk's share of rows is exhausted. The
@@ -243,7 +264,20 @@ func (s *sharedState) openChunkRows(chunkIdx, chunkStart int64, reuse *bufio.Rea
 // complete row has already been read successfully, is safe to treat as skippable.
 func (c *csvRowReader) next() ([]string, error) {
 	if c.r.InputOffset() >= c.stop {
+		c.finish()
 		return nil, io.EOF
 	}
-	return c.r.Read()
+	fields, err := c.r.Read()
+	if errors.Is(err, io.EOF) {
+		c.finish()
+	}
+	return fields, err
+}
+
+// finish releases the chunk's buffer, once.
+func (c *csvRowReader) finish() {
+	if c.release != nil {
+		c.release()
+		c.release = nil
+	}
 }

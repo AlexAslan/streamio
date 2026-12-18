@@ -7,7 +7,9 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -164,4 +166,80 @@ func TestCompressedStream_ARemoteObjectDeliversRowsBeforeItIsFullyFetched(t *tes
 	blocks := (info.Size + block - 1) / block
 	assert.LessOrEqual(t, stats.Requests, blocks+2, "each block is fetched about once")
 	assert.Zero(t, stats.Retries)
+}
+
+// streamedLines runs ProcessReaderAt and returns every delivered document's bytes, sorted.
+func streamedLines(tb testing.TB, src streamio.Source, opts ...streamio.Option) []string {
+	tb.Helper()
+	var (
+		mu  sync.Mutex
+		got []string
+	)
+	_, err := streamio.ProcessReaderAt(context.Background(), src, func(_ context.Context, doc []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, string(doc))
+		return nil
+	}, opts...)
+	require.NoError(tb, err)
+	sort.Strings(got)
+	return got
+}
+
+// TestCompressedStream_RawPassthroughEqualsPlain pins the raw path (the input format is also the output format),
+// which copies rows instead of decoding them, across tiny chunks and several workers.
+func TestCompressedStream_RawPassthroughEqualsPlain(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		file string
+		body string
+		out  streamio.Format
+		opts []streamio.Option
+	}{
+		{"ndjson", "in.ndjson", equivalenceDatasets()[0].body, streamio.FormatJSON, nil},
+		{
+			"csv", "in.csv", equivalenceDatasets()[2].body, streamio.FormatCSV,
+			[]streamio.Option{streamio.WithCSVHasHeader(false)},
+		},
+	}
+	for _, tc := range cases {
+		plain := streamedLines(t, sourceOf(tc.file, []byte(tc.body)),
+			append([]streamio.Option{streamio.WithOutputFormat(tc.out)}, tc.opts...)...)
+		require.Len(t, plain, 2000, tc.name)
+
+		data := compressWith(t, codecs()["gzip"], tc.body)
+		for _, workers := range []int{1, 4, 16} {
+			for _, chunk := range []int{1 << 10, 7 << 10, 1 << 20} {
+				opts := append([]streamio.Option{
+					streamio.WithOutputFormat(tc.out), streamio.WithParallelWorkers(workers),
+					streamio.WithChunkSize(chunk), options.WithDecompressMemoryLimit(smallMemoryLimit),
+				}, tc.opts...)
+				got := streamedLines(t, sourceOf(tc.file+".gz", data), opts...)
+				assert.Equal(t, plain, got, "%s workers=%d chunk=%d", tc.name, workers, chunk)
+			}
+		}
+	}
+}
+
+// TestCompressedStream_EveryChunkSizeAndWorkerCountGivesTheSameRows sweeps chunk sizes small enough to cut inside
+// quoted newlines, with parallel workers, which a chunked scan of a file could not do safely.
+func TestCompressedStream_EveryChunkSizeAndWorkerCountGivesTheSameRows(t *testing.T) {
+	t.Parallel()
+
+	for _, ds := range equivalenceDatasets() {
+		data := compressWith(t, codecs()["gzip"], ds.body)
+		plain := documentsOf(t, sourceOf(ds.file, []byte(ds.body)), ds.opts...)
+		for _, workers := range []int{1, 3, 8} {
+			for _, chunk := range []int{1, 64, 1000, 9000} {
+				opts := append([]streamio.Option{
+					streamio.WithParallelWorkers(workers), streamio.WithChunkSize(chunk),
+					options.WithDecompressMemoryLimit(smallMemoryLimit),
+				}, ds.opts...)
+				got := documentsOf(t, sourceOf(ds.file+".gz", data), opts...)
+				require.Equal(t, plain, got, "%s workers=%d chunk=%d", ds.name, workers, chunk)
+			}
+		}
+	}
 }

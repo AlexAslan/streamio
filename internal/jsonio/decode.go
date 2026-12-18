@@ -27,31 +27,19 @@ func (d *chunkDecoder) Decode(ctx context.Context, out chan<- [][]byte, stats *p
 			return err
 		}
 
-		chunkIdx, chunkStart, ok := d.s.claimChunk()
+		lines, chunkIdx, ok, err := d.s.nextChunkLines(d.br)
+		if err != nil {
+			return fmt.Errorf("ndjson %s: chunk %d: %w", d.s.name, chunkIdx, err)
+		}
 		if !ok {
 			return nil
 		}
+		d.br = lines.br
 
-		if err := d.processChunk(ctx, chunkIdx, chunkStart, out, stats); err != nil {
+		if err = d.s.readChunkBody(ctx, lines, d.rb, out, stats); err != nil {
 			return fmt.Errorf("ndjson %s: chunk %d: %w", d.s.name, chunkIdx, err)
 		}
 	}
-}
-
-// processChunk positions a reader at a resolved line boundary for chunk chunkIdx and reads its body.
-func (d *chunkDecoder) processChunk(
-	ctx context.Context,
-	chunkIdx, chunkStart int64,
-	out chan<- [][]byte,
-	stats *pool.DecodeStats,
-) error {
-	lines, err := d.s.openChunk(chunkIdx, chunkStart, d.br)
-	if err != nil {
-		return err
-	}
-	d.br = lines.br
-
-	return d.s.readChunkBody(ctx, lines, d.rb, out, stats)
 }
 
 // openChunkReader returns a reader over the shared file positioned at a resolved line boundary
