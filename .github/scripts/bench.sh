@@ -4,6 +4,12 @@
 #
 # Usage: bench.sh <out-dir>   (run from the repository root)
 #
+# The environment can change what runs; the defaults are what CI uses.
+#   STREAMIO_BENCH_SCALE  ci (default), local or large: how big the benchmark inputs are.
+#   BENCH_COUNT           samples per benchmark (default 6, benchstat's minimum for a confidence interval).
+#   BENCH_MICRO_TIME      how long each micro benchmark runs per sample (default 200ms).
+#   BENCH_KINDS           "micro e2e" (default), or just one of them.
+#
 # BenchmarkE2E_* are whole runs: one iteration each (-benchtime=1x). Every other benchmark is a micro benchmark and runs
 # for a fixed time, since one iteration of a nanosecond-scale benchmark says nothing.
 #
@@ -16,7 +22,10 @@ root=$(pwd)
 : >"$out/micro.txt"
 : >"$out/e2e.txt"
 
-export STREAMIO_BENCH_SCALE=ci
+export STREAMIO_BENCH_SCALE=${STREAMIO_BENCH_SCALE:-ci}
+count=${BENCH_COUNT:-6}
+micro_time=${BENCH_MICRO_TIME:-200ms}
+kinds=${BENCH_KINDS:-micro e2e}
 
 # go test also prints the log lines of the code under test (BenchmarkE2E_Convert's runConvert, for one), each prefixed
 # with the current benchmark's name and a tab, which benchstat cannot parse. A real result line's second tab-separated
@@ -46,12 +55,12 @@ bench_module() {
     micro=$(grep -v '^BenchmarkE2E_' <<<"$names" | paste -sd '|' - || true)
     e2e=$(grep '^BenchmarkE2E_' <<<"$names" | paste -sd '|' - || true)
 
-    if [ -n "$micro" ]; then
-      go test -run='^$' -bench="^($micro)\$" -benchmem -benchtime=200ms -count=6 -timeout=20m ./... |
+    if [ -n "$micro" ] && [[ " $kinds " == *" micro "* ]]; then
+      go test -run='^$' -bench="^($micro)\$" -benchmem -benchtime="$micro_time" -count="$count" -timeout=60m ./... |
         tee "$out/raw-$name-micro.txt" | filter >>"$out/micro.txt"
     fi
-    if [ -n "$e2e" ]; then
-      go test -run='^$' -bench="^($e2e)\$" -benchmem -benchtime=1x -count=6 -timeout=20m ./... |
+    if [ -n "$e2e" ] && [[ " $kinds " == *" e2e "* ]]; then
+      go test -run='^$' -bench="^($e2e)\$" -benchmem -benchtime=1x -count="$count" -timeout=60m ./... |
         tee "$out/raw-$name-e2e.txt" | filter >>"$out/e2e.txt"
     fi
   )

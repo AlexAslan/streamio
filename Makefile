@@ -15,7 +15,7 @@ GIT_REMOTE ?= $(shell git remote | grep -x upstream || git remote | grep -x orig
 BASE_BRANCH ?= $(shell git remote show $(GIT_REMOTE) 2>/dev/null | sed -n '/HEAD branch/s/.*: //p')
 BASE_REF ?= $(if $(BASE_BRANCH),$(GIT_REMOTE)/$(BASE_BRANCH),upstream/main)
 
-.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace cli-test cli-lint cli-licenses-check objectio-test objectio-integration objectio-lint objectio-licenses-check objectio-tidy-check cli-tidy-check
+.PHONY: help build test fmt lint lint-fix lint-new-issues deps-setup-lint notices licenses-check workspace cli-test cli-lint cli-licenses-check objectio-test objectio-integration objectio-lint objectio-licenses-check objectio-tidy-check cli-tidy-check bench bench-ci bench-large
 
 help:
 	@echo "Available commands:"
@@ -83,3 +83,14 @@ cli-lint: workspace ## Run linters on the CLI module, as built by default and as
 
 cli-licenses-check: workspace ## Fail if any dependency of the CLI uses a non-permissive license.
 	cd cmd/streamio && go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check . --allowed_licenses=MIT,BSD-3-Clause,BSD-2-Clause,Apache-2.0,ISC 2>&1 | grep -vE 'non-Go code|\.(s|h)$$' ; test $${PIPESTATUS[0]} -eq 0
+
+# The benchmark targets run .github/scripts/bench.sh, the script CI runs, so a local result is comparable with the
+# comment on a pull request. Results go to build/bench/<scale>/; see docs/benchmarks.md for how to read them.
+bench: workspace ## Run every benchmark at the local scale, one sample each (about 90 seconds).
+	STREAMIO_BENCH_SCALE=local BENCH_COUNT=1 .github/scripts/bench.sh build/bench/local
+
+bench-ci: workspace ## Run every benchmark as CI does: the CI scale, six samples each.
+	STREAMIO_BENCH_SCALE=ci .github/scripts/bench.sh build/bench/ci
+
+bench-large: workspace ## Run the end-to-end benchmarks at the large scale (millions of rows), one sample each.
+	STREAMIO_BENCH_SCALE=large BENCH_COUNT=1 BENCH_KINDS=e2e .github/scripts/bench.sh build/bench/large

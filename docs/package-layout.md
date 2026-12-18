@@ -20,6 +20,8 @@ streamio/
     ├── rangeio/           ReaderAt over byte-range fetches: block cache, read-ahead, retries (see remote.md)
     ├── objectio/          separate module: HTTPS, plus providers/{aws,gcp,azure} for rangeio (see objectio.md)
     ├── decompress/        gzip/zstd/xz/lz4/snappy/brotli/bzip2 readers; OpenStreaming buffers, spools or streams
+    ├── benchdata/         the benchmarks' shared inputs: one dataset in every format, the codecs, the scale knob
+    │                      (STREAMIO_BENCH_SCALE); imported only from _test.go files (see benchmarks.md)
     ├── streamsplit/       Splitter: cuts a decompressed stream into row-aligned chunks for the workers;
     │                      Carrier: how a streamed input travels in a Source (see how-it-works.md)
     ├── pool/

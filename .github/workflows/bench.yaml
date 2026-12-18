@@ -61,7 +61,7 @@ jobs:
         run: |
           limit=28000
           benchstat -filter '.unit:(sec/op OR B/op)' bench-base/micro.txt bench-head/micro.txt > bench-micro-diff.txt 2>&1 || true
-          benchstat -filter '.unit:(sec/op OR MB/s OR first-row-ms OR requests)' bench-base/e2e.txt bench-head/e2e.txt > bench-e2e-diff.txt 2>&1 || true
+          benchstat -filter '.unit:sec/op' bench-base/e2e.txt bench-head/e2e.txt > bench-e2e-diff.txt 2>&1 || true
           for f in bench-micro-diff.txt bench-e2e-diff.txt; do
             if [ "$(wc -c < "$f")" -gt "$limit" ]; then
               head -c "$limit" "$f" > "$f.cut"

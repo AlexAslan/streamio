@@ -8,7 +8,7 @@ side (a new or renamed one) shows no comparison.
 
 ### End-to-end
 
-Whole runs (`BenchmarkE2E_*`), six samples of one iteration each. Higher `MB/s` is better; lower is better for the rest.
+Whole runs (`BenchmarkE2E_*`), six samples of one iteration each, time per run. Lower is better.
 
 ```
 ${BENCHSTAT_E2E}
@@ -16,7 +16,7 @@ ${BENCHSTAT_E2E}
 
 ### Micro
 
-Everything else, six samples of 200 ms each.
+Everything else, six samples of 200 ms each: time and bytes allocated per operation. Lower is better.
 
 ```
 ${BENCHSTAT_MICRO}
