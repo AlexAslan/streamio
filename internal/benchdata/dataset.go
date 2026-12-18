@@ -28,12 +28,18 @@ type logRow struct {
 	Score   float64 `parquet:"score"`
 }
 
-func logRowAt(i int) logRow {
+// logRowAt returns row i. With distinct above zero the id and message repeat every distinct rows instead of being
+// unique, so a profile has few values to count.
+func logRowAt(i, distinct int) logRow {
+	n := i
+	if distinct > 0 {
+		n = i % distinct
+	}
 	return logRow{
-		ID:      int64(i),
+		ID:      int64(n),
 		Level:   "info",
 		Host:    fmt.Sprintf("host-%d", i%hosts),
-		Message: fmt.Sprintf("request %d served from cache, route /api/v1/items/%d", i, i%routes),
+		Message: fmt.Sprintf("request %d served from cache, route /api/v1/items/%d", n, i%routes),
 		Score:   float64(i%scores) + scoreFraction,
 	}
 }
@@ -41,6 +47,20 @@ func logRowAt(i int) logRow {
 // File writes rows rows of the shared dataset in format f to a fresh temp dir and returns the path. The text formats
 // hold exactly LogLines(rows, f); Parquet and Arrow hold the same values, in eight row groups or record batches.
 func File(tb testing.TB, f Format, rows int) string {
+	tb.Helper()
+
+	return fileOf(tb, f, rows, 0)
+}
+
+// RepeatedFile is File for Parquet or Arrow with an id and message that repeat every distinct rows, so profiling it
+// counts few distinct values where File's two unique columns make it count one per row.
+func RepeatedFile(tb testing.TB, f Format, rows, distinct int) string {
+	tb.Helper()
+
+	return fileOf(tb, f, rows, distinct)
+}
+
+func fileOf(tb testing.TB, f Format, rows, distinct int) string {
 	tb.Helper()
 
 	path := filepath.Join(tb.TempDir(), "bench"+f.Ext())
@@ -52,18 +72,18 @@ func File(tb testing.TB, f Format, rows int) string {
 	case Parquet:
 		data := make([]logRow, rows)
 		for i := range data {
-			data[i] = logRowAt(i)
+			data[i] = logRowAt(i, distinct)
 		}
 		return writeParquet(tb, "bench.parquet", data, max((rows+groups-1)/groups, 1))
 	case Arrow:
-		writeArrow(tb, path, rows)
+		writeArrow(tb, path, rows, distinct)
 	default:
 		tb.Fatalf("unknown format %q", f)
 	}
 	return path
 }
 
-func writeArrow(tb testing.TB, path string, rows int) {
+func writeArrow(tb testing.TB, path string, rows, distinct int) {
 	tb.Helper()
 
 	schema := arrow.NewSchema([]arrow.Field{
@@ -94,7 +114,7 @@ func writeArrow(tb testing.TB, path string, rows int) {
 		messages := array.NewStringBuilder(alloc)
 		scoreVals := array.NewFloat64Builder(alloc)
 		for i := start; i < end; i++ {
-			r := logRowAt(i)
+			r := logRowAt(i, distinct)
 			ids.Append(r.ID)
 			levels.Append(r.Level)
 			hostNames.Append(r.Host)
