@@ -63,7 +63,7 @@ format, so a number for NDJSON and one for Parquet describe the same rows.
 | Filter (`--where`) at 1%, 50% and 99% | `E2E_Filter` | `matrix_bench_test.go` |
 | Profile (`stats`), column and record path | `E2E_Profile` | `matrix_bench_test.go` |
 | `ConsumeColumns` and `ConsumeFile` | `E2E_Consume` | `matrix_bench_test.go` |
-| Compressed text: 6 codecs, 3 formats, 3 modes | `E2E_CompressedInput` | `compressed_bench_test.go` |
+| Compressed text: 6 codecs (not bzip2, which no benchmark can write), 3 formats, 3 modes | `E2E_CompressedInput` | `compressed_bench_test.go` |
 | Compressed Parquet | `E2E_CompressedParquet` | `compressed_bench_test.go` |
 | Parquet shapes, row-group sizes, workers | `E2E_ParquetFormats`, `E2E_ParquetRowGroupSize`, `E2E_ParquetWorkers` | `format_bench_test.go` |
 | Routing overhead of `ProcessFile` | `Process_Dispatch`, `Process_NDJSON`, `SizeGuard_ReadAt` | `streamio_bench_test.go` |
@@ -289,8 +289,16 @@ make bench   # or: go test ./cmd/streamio/... -bench=BenchmarkE2E_Convert -bench
 | arrow→arrow | 130.8 | 2,924,000 | 24,520 |
 
 Compressed input through the CLI (20,000 rows): gzip→json 1.8 ms, gzip→parquet 7.4 ms, zstd→json 2.8 ms, zstd→parquet
-7.6 ms. `stats` over the same rows takes 7.6 ms. Writing 150,000 distinct documents through a compressing output:
-gzip 86 ms to 4.56 MB, zstd 38 ms to 4.53 MB.
+7.6 ms. `stats` over the same rows takes 7.6 ms. Writing 150,000 distinct documents through a compressing output (every codec the CLI can write; bzip2 is read-only):
+
+| Codec | time | output |
+|---|---|---|
+| snappy | 5 ms | 7.7 MB |
+| lz4 | 35 ms | 7.2 MB |
+| zstd | 38 ms | 4.5 MB |
+| gzip | 85 ms | 4.6 MB |
+| brotli | 613 ms | 4.6 MB |
+| xz | 1,097 ms | 4.9 MB |
 
 ## At the large scale
 

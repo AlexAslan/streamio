@@ -8,14 +8,14 @@ import (
 	"testing"
 )
 
-// BenchmarkFileWriter_Compressed measures writing documents through a compressing fileWriter and
-// reports the compressed size, so a faster codec that compresses worse shows up too.
+// BenchmarkFileWriter_Compressed measures writing documents through a compressing fileWriter, once per
+// writable codec, and reports the compressed size, so a faster codec that compresses worse shows up too.
 func BenchmarkFileWriter_Compressed(b *testing.B) {
 	const docs = 150000
 
 	lines := distinctLines(docs)
 
-	for _, codec := range []string{"gzip", "zstd"} {
+	for _, codec := range []string{"gzip", "zstd", "xz", "lz4", "snappy", "brotli"} {
 		b.Run(codec, func(b *testing.B) {
 			size := benchWriteCompressed(b, codec, lines)
 			b.ReportMetric(float64(size), "out-bytes")
