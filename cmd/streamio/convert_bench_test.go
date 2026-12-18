@@ -1,10 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/klauspost/compress/gzip"
+	"github.com/klauspost/compress/zstd"
 )
 
 // runConvertBenchCase is one BenchmarkE2E_Convert case: an input
@@ -136,5 +142,73 @@ func BenchmarkE2E_Convert(b *testing.B) {
 		b.Run(tc.label, func(b *testing.B) {
 			runConvertBench(b, tc, dir, rows)
 		})
+	}
+}
+
+// BenchmarkE2E_ConvertCompressed converts an NDJSON file compressed with gzip or zstd to plain NDJSON, then to
+// Parquet, to show what reading a compressed input costs through the CLI.
+func BenchmarkE2E_ConvertCompressed(b *testing.B) {
+	rows := benchScale(5_000, 20_000, 1_000_000)
+	plain := writeNDJSONFixture(b, rows)
+	raw, err := os.ReadFile(plain)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	dir := b.TempDir()
+	for _, codec := range []string{"gzip", "zstd"} {
+		in := filepath.Join(dir, "in.json."+map[string]string{"gzip": "gz", "zstd": "zst"}[codec])
+		compressFixture(b, in, codec, raw)
+
+		for _, out := range []string{"json", "parquet"} {
+			b.Run(codec+"-to-"+out, func(b *testing.B) {
+				runConvertBench(b, runConvertBenchCase{
+					label: codec + "-to-" + out, in: in, outFormat: out, outExt: "." + out,
+				}, dir, rows)
+			})
+		}
+	}
+}
+
+// BenchmarkE2E_Stats runs the stats subcommand over an NDJSON file, with the table rendered to nowhere.
+func BenchmarkE2E_Stats(b *testing.B) {
+	rows := benchScale(5_000, 20_000, 1_000_000)
+	in := writeNDJSONFixture(b, rows)
+	b.ReportAllocs()
+
+	for b.Loop() {
+		flags := statsFlags{in: in, output: outputTable, top: defaultStatsTop, maxValueWidth: defaultMaxValueWidth}
+		if err := runStats(context.Background(), io.Discard, flags); err != nil {
+			b.Fatalf("runStats: %v", err)
+		}
+	}
+}
+
+// compressFixture writes raw to path compressed with codec ("gzip" or "zstd").
+func compressFixture(tb testing.TB, path, codec string, raw []byte) {
+	tb.Helper()
+
+	var buf bytes.Buffer
+	var w io.WriteCloser
+	switch codec {
+	case "gzip":
+		w = gzip.NewWriter(&buf)
+	case "zstd":
+		zw, err := zstd.NewWriter(&buf)
+		if err != nil {
+			tb.Fatalf("zstd writer: %v", err)
+		}
+		w = zw
+	default:
+		tb.Fatalf("unknown codec %q", codec)
+	}
+	if _, err := w.Write(raw); err != nil {
+		tb.Fatalf("compress: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		tb.Fatalf("close compressor: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		tb.Fatalf("write %s: %v", path, err)
 	}
 }
