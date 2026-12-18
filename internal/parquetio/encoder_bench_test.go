@@ -63,8 +63,7 @@ func BenchmarkEncoder_BatchVsStreaming(b *testing.B) {
 			// iteration matches how it's actually driven in production (one encoder per decode
 			// worker, many batches) without the schema-reuse fast path masking a fixed one-time cost.
 			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
+			for b.Loop() {
 				enc := newBatchEncoder(b)
 				if _, err := enc.EncodeBatch(batch); err != nil {
 					b.Fatalf("EncodeBatch: %v", err)
@@ -78,8 +77,7 @@ func BenchmarkEncoder_BatchVsStreaming(b *testing.B) {
 			// b.N iterations and skew steady-state per-call cost — that accumulation is exactly
 			// what BenchmarkStreamingEncoder_MemoryBoundedness measures on purpose instead.
 			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
+			for b.Loop() {
 				enc := newStreamingEncoderForBench(b)
 				if _, err := enc.EncodeBatch(batch); err != nil {
 					b.Fatalf("EncodeBatch: %v", err)
@@ -138,10 +136,10 @@ func BenchmarkStreamingEncoder_MemoryBoundedness(b *testing.B) {
 		totalRows := tc.batchSize * tc.batchCount
 
 		b.Run(fmt.Sprintf("%s/totalRows=%d", tc.label, totalRows), func(b *testing.B) {
-			b.ResetTimer()
+			b.ReportAllocs()
 
 			var maxFlush, finalizeBytes int
-			for range b.N {
+			for b.Loop() {
 				maxFlush, finalizeBytes = runStreamingEncoderOnce(b, batch, tc.batchCount)
 			}
 

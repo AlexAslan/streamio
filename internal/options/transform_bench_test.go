@@ -46,8 +46,7 @@ func BenchmarkTransformRecord_RenameAndDrop(b *testing.B) {
 
 		b.Run(fmt.Sprintf("fields=%d", n), func(b *testing.B) {
 			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
+			for b.Loop() {
 				if _, transformErr := transformer.Transform(rec); transformErr != nil {
 					b.Fatalf("Transform: %v", transformErr)
 				}

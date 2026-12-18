@@ -137,8 +137,8 @@ func BenchmarkRemote(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
-	for range b.N {
+	b.ReportAllocs()
+	for b.Loop() {
 		src := streamio.Source{Reader: f, Size: st.Size(), Name: e.path}
 		var ra *rangeio.ReaderAt
 		if !e.local {

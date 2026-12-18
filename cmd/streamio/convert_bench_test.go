@@ -19,13 +19,12 @@ type runConvertBenchCase struct {
 	csvHasHeader bool
 }
 
-// runConvertBench runs one case's conversion b.N times, each to its own fresh --out path, and
+// runConvertBench runs one case's conversion once per iteration, each to its own fresh --out path, and
 // reports ns/row for totalRows.
 func runConvertBench(b *testing.B, tc runConvertBenchCase, dir string, totalRows int) {
 	b.Helper()
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := range b.N {
+	for i := 0; b.Loop(); i++ {
 		out := filepath.Join(dir, fmt.Sprintf("out-%s-%d%s", tc.label, i, tc.outExt))
 		flags := convertFlags{
 			in: tc.in, out: out, inFormat: tc.inFormat, batchSize: tc.batchSize,

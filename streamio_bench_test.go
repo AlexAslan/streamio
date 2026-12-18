@@ -58,10 +58,9 @@ func BenchmarkProcess_Dispatch(b *testing.B) {
 			tc.setup(b, path)
 
 			b.ReportAllocs()
-			b.ResetTimer()
 
 			sink := func(context.Context, []byte) error { return nil }
-			for range b.N {
+			for b.Loop() {
 				if _, err := streamio.ProcessFile(context.Background(), path, sink); err != nil {
 					b.Fatalf("Process: %v", err)
 				}

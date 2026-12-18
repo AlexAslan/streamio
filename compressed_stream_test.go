@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio"
+	"github.com/AlexAslan/streamio/internal/benchdata"
 	"github.com/AlexAslan/streamio/internal/options"
 	"github.com/AlexAslan/streamio/rangeio"
 )
@@ -32,7 +33,7 @@ func streamOpts(extra ...streamio.Option) []streamio.Option {
 
 func gzipNDJSON(tb testing.TB) []byte {
 	tb.Helper()
-	return compressWith(tb, codecs()["gzip"], equivalenceDatasets()[0].body)
+	return benchdata.Compress(tb, benchdata.Codecs()["gzip"], equivalenceDatasets()[0].body)
 }
 
 func TestCompressedStream_TruncatedInputDeliversEarlierRowsThenFailsNamingTheObject(t *testing.T) {
@@ -90,7 +91,7 @@ func TestCompressedStream_CancelStopsTheRead(t *testing.T) {
 	for i := range total {
 		fmt.Fprintf(&body, "{\"id\":%d,\"name\":\"user-%d\"}\n", i, i)
 	}
-	data := compressWith(t, codecs()["gzip"], body.String())
+	data := benchdata.Compress(t, benchdata.Codecs()["gzip"], body.String())
 
 	for _, workers := range []int{1, 4} {
 		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
@@ -132,7 +133,7 @@ func TestCompressedStream_ParquetInsideGzipStillSpools(t *testing.T) {
 
 	raw, err := os.ReadFile("testdata/foreign_writer_lists_v1.parquet")
 	require.NoError(t, err)
-	data := compressWith(t, codecs()["gzip"], string(raw))
+	data := benchdata.Compress(t, benchdata.Codecs()["gzip"], string(raw))
 
 	seen, rows := spoolFiles(t, spoolDir, sourceOf("in.parquet.gz", data),
 		options.WithDecompressMemoryLimit(smallMemoryLimit))
@@ -163,7 +164,7 @@ func TestCompressedStream_ARemoteObjectDeliversRowsBeforeItIsFullyFetched(t *tes
 		fmt.Fprintf(&sb, "{\"id\":%d,\"payload\":\"%016x%016x%016x%016x\"}\n",
 			i, rng.Uint64(), rng.Uint64(), rng.Uint64(), rng.Uint64())
 	}
-	data := compressWith(t, codecs()["gzip"], sb.String())
+	data := benchdata.Compress(t, benchdata.Codecs()["gzip"], sb.String())
 	const block = 64 << 10
 	require.Greater(t, len(data), 40*block, "the object must span many blocks")
 
@@ -243,7 +244,7 @@ func TestCompressedStream_RawPassthroughEqualsPlain(t *testing.T) {
 			append([]streamio.Option{streamio.WithOutputFormat(tc.out)}, tc.opts...)...)
 		require.Len(t, plain, 2000, tc.name)
 
-		data := compressWith(t, codecs()["gzip"], tc.body)
+		data := benchdata.Compress(t, benchdata.Codecs()["gzip"], tc.body)
 		for _, workers := range []int{1, 4, 16} {
 			for _, chunk := range []int{1 << 10, 7 << 10, 1 << 20} {
 				opts := append([]streamio.Option{
@@ -263,7 +264,7 @@ func TestCompressedStream_EveryChunkSizeAndWorkerCountGivesTheSameRows(t *testin
 	t.Parallel()
 
 	for _, ds := range equivalenceDatasets() {
-		data := compressWith(t, codecs()["gzip"], ds.body)
+		data := benchdata.Compress(t, benchdata.Codecs()["gzip"], ds.body)
 		plain := documentsOf(t, sourceOf(ds.file, []byte(ds.body)), ds.opts...)
 		for _, workers := range []int{1, 3, 8} {
 			for _, chunk := range []int{1, 64, 1000, 9000} {
@@ -293,7 +294,7 @@ func TestCompressedStream_AStrayQuoteIsAnErrorStreamedAndPlain(t *testing.T) {
 
 	require.Error(t, run(sourceOf("in.csv", []byte(body))))
 	for _, workers := range []int{1, 4} {
-		err := run(sourceOf("in.csv.gz", compressWith(t, codecs()["gzip"], body)),
+		err := run(sourceOf("in.csv.gz", benchdata.Compress(t, benchdata.Codecs()["gzip"], body)),
 			streamio.WithParallelWorkers(workers), streamio.WithChunkSize(512),
 			options.WithDecompressMemoryLimit(smallMemoryLimit))
 		require.Error(t, err, "workers=%d", workers)

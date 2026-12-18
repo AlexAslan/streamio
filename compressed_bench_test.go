@@ -1,7 +1,6 @@
 package streamio_test
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlexAslan/streamio"
+	"github.com/AlexAslan/streamio/internal/benchdata"
 	"github.com/AlexAslan/streamio/internal/options"
 )
 
@@ -29,32 +29,13 @@ func benchCompressedRows(b *testing.B) int {
 	return 400_000
 }
 
-func benchCompressedBody(rows int, csv bool) string {
-	var sb bytes.Buffer
-	if csv {
-		sb.WriteString("id,level,host,message,score\n")
-	}
-	for i := range rows {
-		if csv {
-			fmt.Fprintf(&sb, "%d,info,host-%d,\"request %d served from cache, route /api/v1/items/%d\",%d.5\n",
-				i, i%97, i, i%1000, i%100)
-			continue
-		}
-		fmt.Fprintf(&sb,
-			"{\"id\":%d,\"level\":\"info\",\"host\":\"host-%d\","+
-				"\"message\":\"request %d served from cache, route /api/v1/items/%d\",\"score\":%d.5}\n",
-			i, i%97, i, i%1000, i%100)
-	}
-	return sb.String()
-}
-
 // BenchmarkCompressedInput compares the two ways a large compressed input is read: spooled to a temp file and then
 // decoded by every worker, or streamed and decoded by one worker. first-row-ms is the time to the first document.
 func BenchmarkCompressedInput(b *testing.B) {
 	rows := benchCompressedRows(b)
 	for _, format := range []string{"ndjson", "csv"} {
-		body := benchCompressedBody(rows, format == "csv")
-		data := compressWith(b, codecs()["gzip"], body)
+		body := benchdata.LogLines(rows, format == "csv")
+		data := benchdata.Compress(b, benchdata.Codecs()["gzip"], body)
 		name := "in." + format + ".gz"
 		formatOpts := []streamio.Option{}
 		if format == "csv" {
@@ -72,7 +53,7 @@ func BenchmarkCompressedInput(b *testing.B) {
 					b.ReportAllocs()
 
 					var firstTotal time.Duration
-					for range b.N {
+					for b.Loop() {
 						start := time.Now()
 						var first atomic.Int64
 						_, err := streamio.ProcessReaderAt(context.Background(), sourceOf(name, data),

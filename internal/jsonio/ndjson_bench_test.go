@@ -67,10 +67,9 @@ func BenchmarkNDJSONProcess(b *testing.B) {
 
 			b.SetBytes(int64(len(data)))
 			b.ReportAllocs()
-			b.ResetTimer()
 
 			cfg := newConfig(1, 0, tc.bufferSize)
-			for range b.N {
+			for b.Loop() {
 				if _, err := convertFile(context.Background(), path, noopSink, cfg); err != nil {
 					b.Fatalf("Process: %v", err)
 				}
@@ -104,7 +103,7 @@ func benchmarkChunkSize(fileSize int64, workers int) int64 {
 	return chunkSize
 }
 
-// runProcessBenchmark runs Process for path once per b.N iteration and reports throughput.
+// runProcessBenchmark runs Process for path once per benchmark iteration and reports throughput.
 func runProcessBenchmark(b *testing.B, path string, workers int, chunkSize int64) {
 	b.Helper()
 	b.ReportAllocs()
@@ -116,7 +115,7 @@ func runProcessBenchmark(b *testing.B, path string, workers int, chunkSize int64
 	}
 
 	cfg := newConfig(workers, int(chunkSize), 1<<20)
-	for range b.N {
+	for b.Loop() {
 		if _, err := convertFile(context.Background(), path, sink, cfg); err != nil {
 			b.Fatalf("Process: %v", err)
 		}
