@@ -15,8 +15,9 @@ const (
 	defaultChunkSize = 32 * 1024 * 1024
 
 	// streamChunkSize is the chunk size for a streamed input unless the caller set one: small enough that every
-	// worker has a chunk early and memory stays near workers x chunk.
-	streamChunkSize = 4 * 1024 * 1024
+	// worker has a chunk early and memory stays near workers x chunk. At 4 MiB a 16 MB gzip CSV was cut into too few
+	// chunks to keep 16 workers busy and read at 315 MB/s; at 1 MiB it reads at 670, and a 340 MB input is no slower.
+	streamChunkSize = 1024 * 1024
 
 	// minChunkSize is the smallest chunk ChunkSizeFor picks, so a chunk still amortizes its setup.
 	minChunkSize = 1024 * 1024
