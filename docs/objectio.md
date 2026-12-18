@@ -306,8 +306,9 @@ are refused.
 - The probe at open and a whole `List` are retried up to three times on a network failure, a timeout, a
   throttle or a 5xx, with a short growing pause; a missing or forbidden object is not retried. The SDKs' own
   retries are off so that attempts are not multiplied, and reads are retried by `rangeio`.
-- A compressed object is read whole and spooled, as a local compressed file is. Streaming it instead is tracked in
-  [#60](https://github.com/AlexAslan/streamio/issues/60).
+- A compressed NDJSON, CSV or TSV object is decompressed as it is fetched: the first rows arrive after a few
+  blocks, each block is fetched about once, and no temp file is written. A compressed Parquet or Arrow object past
+  64 MiB still needs random access, so it is decompressed to a temp file first.
 - For real GCS the SDK owns its HTTP connections, and idle ones close on their own after about 90 s.
 - The memory the cache can hold (32 MiB per worker by default) is described in [remote.md](remote.md).
 

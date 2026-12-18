@@ -61,6 +61,34 @@ flowchart TB
 - **Conversion output is unordered** with more than one worker. `stats` has no order to keep, so it
   defaults to one worker per CPU.
 
+### Compressed input
+
+A compressed input is decompressed as the workers decode it, in one of two ways:
+
+- **Up to 64 MiB decompressed, or Parquet and Arrow IPC (which need random access):** the result is kept in
+  memory, or past the limit spooled to a temp file, and decoded as a file would be.
+- **NDJSON, CSV and TSV past 64 MiB:** the decompressed stream is cut into row-aligned chunks, and each chunk goes
+  to whichever worker is free. Nothing is written to disk, and the first rows arrive after a short read instead of
+  after the whole object.
+
+```mermaid
+flowchart LR
+    O[(Compressed object<br/>file or s3:// gs:// https://)] --> Z[Decompressor<br/>one stream]
+    Z --> SP[Splitter<br/>cuts at a row boundary,<br/>outside quotes for CSV/TSV]
+    SP -->|chunk| W1[Decode worker 1]
+    SP -->|chunk| W2[Decode worker 2]
+    SP -->|chunk| W3[Decode worker N]
+    W1 --> M[Merge or dispatch]
+    W2 --> M
+    W3 --> M
+```
+
+The splitter is the one serial step. A worker that has finished its chunk reads and cuts the next one under a lock,
+while the others decode, so memory stays near `workers x chunk size` (4 MiB by default; the first chunks are
+smaller so the first rows are quick). A row longer than 256 MiB fails instead of exhausting memory. If the stream
+is damaged, the rows decoded before it are delivered and the error names the object; with more than one worker, the
+chunks still in flight when the error is raised may not be.
+
 ## 3. The record path
 
 ```mermaid

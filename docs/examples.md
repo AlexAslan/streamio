@@ -181,10 +181,12 @@ $ streamio convert --in users.ndjson.gz --in-compression zstd --out rb6.ndjson
 Error: converting users.ndjson.gz to rb6.ndjson: decompressing users.ndjson.gz: invalid input: magic number mismatch
 ```
 
-**How it is read:** a compressed input is decompressed once, up front, as a single sequential
-stream, into memory (up to 64 MiB) or a temp file that is removed when the run ends. That keeps
-random access, so NDJSON chunking and Parquet row groups still decode in parallel afterwards.
-`WithMaxDecompressedSize` (library) caps how far an input may expand.
+**How it is read:** a compressed input that decompresses to 64 MiB or less is held in memory and decoded as a file
+would be. A larger NDJSON, CSV or TSV input is decoded as it is decompressed: the first rows arrive early, nothing
+is written to disk, and every worker decodes. Parquet and Arrow inside a compressed file need random access, so
+past 64 MiB they go to a temp file that is removed when the run ends. If a compressed input is damaged, the rows
+before the damage are delivered and the error names the file. `WithMaxDecompressedSize` (library) caps how far an
+input may expand.
 
 ### Writing
 
