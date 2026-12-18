@@ -44,9 +44,9 @@ func writeNDJSONFile(tb testing.TB, name string, data []byte) string {
 	return path
 }
 
-// BenchmarkNDJSONProcess measures single-worker Process throughput across doc sizes and buffer
+// BenchmarkNDJSON_Process measures single-worker Process throughput across doc sizes and buffer
 // sizes.
-func BenchmarkNDJSONProcess(b *testing.B) {
+func BenchmarkNDJSON_Process(b *testing.B) {
 	type args struct {
 		label      string
 		docSize    int
@@ -67,10 +67,9 @@ func BenchmarkNDJSONProcess(b *testing.B) {
 
 			b.SetBytes(int64(len(data)))
 			b.ReportAllocs()
-			b.ResetTimer()
 
 			cfg := newConfig(1, 0, tc.bufferSize)
-			for range b.N {
+			for b.Loop() {
 				if _, err := convertFile(context.Background(), path, noopSink, cfg); err != nil {
 					b.Fatalf("Process: %v", err)
 				}
@@ -104,7 +103,7 @@ func benchmarkChunkSize(fileSize int64, workers int) int64 {
 	return chunkSize
 }
 
-// runProcessBenchmark runs Process for path once per b.N iteration and reports throughput.
+// runProcessBenchmark runs Process for path once per benchmark iteration and reports throughput.
 func runProcessBenchmark(b *testing.B, path string, workers int, chunkSize int64) {
 	b.Helper()
 	b.ReportAllocs()
@@ -116,7 +115,7 @@ func runProcessBenchmark(b *testing.B, path string, workers int, chunkSize int64
 	}
 
 	cfg := newConfig(workers, int(chunkSize), 1<<20)
-	for range b.N {
+	for b.Loop() {
 		if _, err := convertFile(context.Background(), path, sink, cfg); err != nil {
 			b.Fatalf("Process: %v", err)
 		}
@@ -124,10 +123,10 @@ func runProcessBenchmark(b *testing.B, path string, workers int, chunkSize int64
 	b.SetBytes(totalBytes.Load() / int64(b.N))
 }
 
-// BenchmarkNDJSONProcessParallel measures parallel speedup across worker counts, using chunk
+// BenchmarkNDJSON_ProcessParallel measures parallel speedup across worker counts, using chunk
 // sizes computed the same way a real caller would (see benchmarkChunkSize) rather than a fixed
 // size that would silently collapse every worker count to one chunk.
-func BenchmarkNDJSONProcessParallel(b *testing.B) {
+func BenchmarkNDJSON_ProcessParallel(b *testing.B) {
 	sizes := []struct {
 		name  string
 		bytes int

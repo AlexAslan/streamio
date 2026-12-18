@@ -24,6 +24,8 @@ non-trivial changes — it documents *why* the code is shaped the way it is, not
   package under `objectio/providers/{aws,gcp,azure}`, passed to `Open` with `WithProviders` (no `init`, no tags).
 - `record` — canonical format-neutral row type (`Record`, `Field`, `Value`) and its column-wise sibling
   (`Batch`, `Column`); public (experimental) so custom pipeline stages and consumers can use them.
+- `internal/benchdata` — the benchmarks' shared inputs (one dataset in all five formats, the codecs, the
+  `STREAMIO_BENCH_SCALE` knob); imported only from `_test.go` files.
 - `internal/formatio` — the generic cross-format seam (`RecordDecoder`/`RecordEncoder` interfaces).
 - `internal/options` — functional options, config, transforms.
 - `cmd/streamio/` — the `streamio` CLI (cobra-based). Its own Go module (`cmd/streamio/v*` tags), because it imports
@@ -41,6 +43,9 @@ make lint                # golangci-lint run
 make lint-fix            # golangci-lint run --fix
 make fmt                 # golangci-lint fmt (goimports + gofumpt)
 make lint-new-issues      # lint only issues new vs. base branch
+make bench                # every benchmark, local scale, one sample (about 90 seconds); see docs/benchmarks.md
+make bench-ci             # every benchmark as CI runs it: CI scale, six samples
+make bench-large          # the end-to-end benchmarks at the large scale (millions of rows)
 make objectio-test        # objectio module: tests (creates an uncommitted go.work if missing)
 make objectio-lint        # objectio module: golangci-lint
 make objectio-licenses-check  # objectio module: dependency licences
@@ -87,8 +92,11 @@ strict linter set (including `gocritic`, `revive`, `err113`, `wrapcheck`-adjacen
   pattern speculatively — confirm the stdlib call is the actual bottleneck via benchmark first —
   and when you do reach for it, pin the reimplementation against the real stdlib behavior with a
   fuzz-style test (see `internal/csvio/quoting_test.go`), not just hand-picked cases.
-- Tests use the standard `_test.go` + testify convention; benchmark files are named
-  `*_bench_test.go`.
+- Tests use the standard `_test.go` + testify convention. Benchmarks live in `*_bench_test.go` files (or
+  `*_bench_internal_test.go` for package-internal ones), are named `Benchmark<Area>_<Case>`, and call `b.ReportAllocs()`
+  and loop with `b.Loop()`. A whole-run benchmark is `BenchmarkE2E_<Case>`: CI runs those once per sample and every
+  other benchmark for a fixed time. Size inputs with `benchdata.Pick(ci, local, large)`, not a constant.
+  `TestBenchmarkConventions` enforces the rules above.
 
 ## Doc comments
 

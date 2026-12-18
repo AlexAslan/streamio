@@ -262,16 +262,3 @@ func FuzzCompileAndEval(f *testing.F) {
 		}
 	})
 }
-
-func BenchmarkMatch(b *testing.B) {
-	p, err := expr.Compile(`age > 18 and name = 'alice' and attrs.env in ('prod', 'staging')`, false)
-	require.NoError(b, err)
-	ev := p.NewEvaluator()
-	rec := sample()
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_, _ = ev.Match(rec)
-	}
-}

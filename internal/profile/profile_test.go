@@ -387,51 +387,6 @@ func TestCollector_ApproximateHitsAllocateNothing(t *testing.T) {
 	assert.Zero(t, allocs)
 }
 
-func BenchmarkCollector_WarmDistinctSet(b *testing.B) {
-	set := profile.NewSet(profile.Config{})
-	c, err := set.NewCollector()
-	require.NoError(b, err)
-
-	batch := make([]record.Record, 512)
-	vals := [][]byte{[]byte("alpha"), []byte("beta"), []byte("gamma"), []byte("delta")}
-	for i := range batch {
-		batch[i] = record.Record{}.
-			Append("id", num(int64(i%64))).
-			Append("name", record.Bytes(vals[i%len(vals)])).
-			Append("score", record.Float64(float64(i%8)))
-	}
-	// Warm the distinct sets so only steady-state cost is measured.
-	_ = c.Consume(batch)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_ = c.Consume(batch)
-	}
-}
-
-func BenchmarkMerge_HighCardinality(b *testing.B) {
-	for range b.N {
-		b.StopTimer()
-		set := profile.NewSet(profile.Config{MaxDistinct: 1 << 30, TopN: 10})
-		c, err := set.NewCollector()
-		require.NoError(b, err)
-
-		batch := make([]record.Record, 0, 4096)
-		for i := range 100_000 {
-			batch = append(batch, record.Record{}.Append("c", str(fmt.Sprintf("value-%d", i))))
-			if len(batch) == cap(batch) {
-				_ = c.Consume(batch)
-				batch = batch[:0]
-			}
-		}
-		_ = c.Consume(batch)
-
-		b.StartTimer()
-		_ = set.Merge()
-	}
-}
-
 // TestSet_SharesTheDistinctBudgetAcrossWorkers checks that adding workers shrinks what each one
 // tracks exactly, down to a floor, so memory does not grow with their number.
 func TestSet_SharesTheDistinctBudgetAcrossWorkers(t *testing.T) {

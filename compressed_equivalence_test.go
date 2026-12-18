@@ -5,23 +5,17 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/andybalholm/brotli"
-	"github.com/klauspost/compress/gzip"
-	"github.com/klauspost/compress/snappy"
-	"github.com/klauspost/compress/zstd"
-	"github.com/pierrec/lz4/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/ulikunitz/xz"
 
 	"github.com/AlexAslan/streamio"
+	"github.com/AlexAslan/streamio/internal/benchdata"
 	"github.com/AlexAslan/streamio/internal/options"
 	"github.com/AlexAslan/streamio/record"
 )
@@ -29,35 +23,6 @@ import (
 // smallMemoryLimit is below every dataset here, so a compressed input takes the large-input path (spooled to a temp
 // file, or streamed) instead of staying in memory.
 const smallMemoryLimit = 4 << 10
-
-type codec struct {
-	write func(io.Writer) (io.WriteCloser, error)
-	ext   string
-}
-
-func codecs() map[string]codec {
-	return map[string]codec{
-		"gzip": {ext: ".gz", write: func(w io.Writer) (io.WriteCloser, error) { return gzip.NewWriter(w), nil }},
-		"zstd": {ext: ".zst", write: func(w io.Writer) (io.WriteCloser, error) { return zstd.NewWriter(w) }},
-		"xz":   {ext: ".xz", write: func(w io.Writer) (io.WriteCloser, error) { return xz.NewWriter(w) }},
-		"lz4":  {ext: ".lz4", write: func(w io.Writer) (io.WriteCloser, error) { return lz4.NewWriter(w), nil }},
-		"snappy": {ext: ".sz", write: func(w io.Writer) (io.WriteCloser, error) {
-			return snappy.NewBufferedWriter(w), nil
-		}},
-		"brotli": {ext: ".br", write: func(w io.Writer) (io.WriteCloser, error) { return brotli.NewWriter(w), nil }},
-	}
-}
-
-func compressWith(tb testing.TB, c codec, data string) []byte {
-	tb.Helper()
-	var b bytes.Buffer
-	w, err := c.write(&b)
-	require.NoError(tb, err)
-	_, err = io.WriteString(w, data)
-	require.NoError(tb, err)
-	require.NoError(tb, w.Close())
-	return b.Bytes()
-}
 
 // dataset is one input the compressed paths must read exactly as the plain path does.
 type dataset struct {
@@ -200,14 +165,14 @@ func TestCompressedInput_EqualsPlain(t *testing.T) {
 			append([]streamio.Option{streamio.WithParallelWorkers(1)}, ds.opts...)...)
 		require.NoError(t, err)
 
-		for codecName, c := range codecs() {
-			data := compressWith(t, c, ds.body)
+		for codecName, c := range benchdata.Codecs() {
+			data := benchdata.Compress(t, c, ds.body)
 			for _, mode := range equivalenceModes() {
 				for _, workers := range []int{1, 4} {
 					t.Run(fmt.Sprintf("%s/%s/%s/%d workers", ds.name, codecName, mode.name, workers), func(t *testing.T) {
 						t.Parallel()
 						opts := append(mode.options(workers), ds.opts...)
-						name := ds.file + c.ext
+						name := ds.file + c.Ext
 						assert.Equal(t, wantDocs, documentsOf(t, sourceOf(name, data), opts...))
 						assert.Equal(t, wantTally, tallyOf(t, sourceOf(name, data), opts...))
 					})
@@ -216,7 +181,7 @@ func TestCompressedInput_EqualsPlain(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/%s/profile", ds.name, codecName, mode.name), func(t *testing.T) {
 					t.Parallel()
 					opts := append(mode.options(1), ds.opts...)
-					got, perr := streamio.ProfileReaderAt(context.Background(), sourceOf(ds.file+c.ext, data), opts...)
+					got, perr := streamio.ProfileReaderAt(context.Background(), sourceOf(ds.file+c.Ext, data), opts...)
 					require.NoError(t, perr)
 					assert.Equal(t, wantProfile, got)
 				})
@@ -268,7 +233,7 @@ func TestCompressedInput_LargeTextIsStreamedNotSpooled(t *testing.T) {
 	t.Setenv("TMPDIR", spoolDir)
 
 	for _, ds := range equivalenceDatasets() {
-		data := compressWith(t, codecs()["gzip"], ds.body)
+		data := benchdata.Compress(t, benchdata.Codecs()["gzip"], ds.body)
 		opts := append([]streamio.Option{options.WithDecompressMemoryLimit(smallMemoryLimit)}, ds.opts...)
 		seen, rows := spoolFiles(t, spoolDir, sourceOf(ds.file+".gz", data), opts...)
 		assert.Equal(t, 2000, rows, ds.name)
@@ -276,7 +241,7 @@ func TestCompressedInput_LargeTextIsStreamedNotSpooled(t *testing.T) {
 	}
 
 	// The same run with the streaming turned off sees the spool file, so the check above can fail.
-	data := compressWith(t, codecs()["gzip"], equivalenceDatasets()[0].body)
+	data := benchdata.Compress(t, benchdata.Codecs()["gzip"], equivalenceDatasets()[0].body)
 	seen, _ := spoolFiles(t, spoolDir, sourceOf("in.ndjson.gz", data),
 		options.WithDecompressMemoryLimit(smallMemoryLimit), options.WithoutStreaming())
 	assert.Equal(t, 1, seen, "without streaming the input is spooled")
