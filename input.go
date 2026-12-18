@@ -114,7 +114,9 @@ func openInput(ctx context.Context, src Source, cfg *options.Config) (Source, fu
 	release := noop
 	name := src.Name
 	if comp != CompressionNone {
-		dsrc, rel, derr := decompress.Open(ctx, src, comp, decompress.Limits{MaxSize: cfg.MaxDecompressedSize})
+		dsrc, rel, derr := decompress.Open(ctx, src, comp, decompress.Limits{
+			MaxSize: cfg.MaxDecompressedSize, MemoryLimit: cfg.DecompressMemoryLimit,
+		})
 		if derr != nil {
 			return Source{}, noop, derr
 		}

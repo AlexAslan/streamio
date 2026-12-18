@@ -33,9 +33,12 @@ type Config struct {
 	Run                 RunConfig
 	Parquet             ParquetConfig
 	MaxDecompressedSize int64
-	NDJSON              NDJSONConfig
-	MaxRowErrors        int
-	CSV                 CSVConfig
+	// DecompressMemoryLimit overrides how many decompressed bytes are kept in memory before the rest
+	// is spooled or streamed; 0 means the default. It is for tests, so there is no public option.
+	DecompressMemoryLimit int64
+	NDJSON                NDJSONConfig
+	MaxRowErrors          int
+	CSV                   CSVConfig
 }
 
 // RunConfig holds settings for the decode/dispatch pool that apply no matter which format is
