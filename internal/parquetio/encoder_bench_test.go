@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/AlexAslan/streamio/internal/benchdata"
 	"github.com/AlexAslan/streamio/internal/formatio"
 	"github.com/AlexAslan/streamio/internal/options"
 	"github.com/AlexAslan/streamio/internal/parquetio"
@@ -75,7 +76,7 @@ func BenchmarkEncoder_BatchVsStreaming(b *testing.B) {
 		b.Run(fmt.Sprintf("batchSize=%d/streaming", batchSize), func(b *testing.B) {
 			// A fresh encoder per iteration too, so row-group metadata doesn't accumulate across
 			// b.N iterations and skew steady-state per-call cost — that accumulation is exactly
-			// what BenchmarkStreamingEncoder_MemoryBoundedness measures on purpose instead.
+			// what BenchmarkE2E_StreamingEncoderMemory measures on purpose instead.
 			b.ReportAllocs()
 			for b.Loop() {
 				enc := newStreamingEncoderForBench(b)
@@ -88,7 +89,7 @@ func BenchmarkEncoder_BatchVsStreaming(b *testing.B) {
 	}
 }
 
-// BenchmarkStreamingEncoder_MemoryBoundedness feeds NewStreamingEncoder an increasing number of
+// BenchmarkE2E_StreamingEncoderMemory feeds NewStreamingEncoder an increasing number of
 // batches at a few batch sizes — scaling total row count up to 100,000,000, the "does this still
 // hold at real scale" size a 1GB+ single-file conversion actually needs — and separately reports
 // the largest single chunk any EncodeBatch call ever returned ("max-flush-bytes") and the size of
@@ -119,7 +120,7 @@ func BenchmarkEncoder_BatchVsStreaming(b *testing.B) {
 // under that ceiling; realisticBatch (1,000 row groups for the same 100,000,000-row total) is the
 // sane choice for that scale and the one the CLI's default batch size approximates. Both facts are
 // documented on streaming_encoder.go and in the CLI's --help, not just here.
-func BenchmarkStreamingEncoder_MemoryBoundedness(b *testing.B) {
+func BenchmarkE2E_StreamingEncoderMemory(b *testing.B) {
 	cases := []struct {
 		label      string
 		batchSize  int
@@ -129,6 +130,10 @@ func BenchmarkStreamingEncoder_MemoryBoundedness(b *testing.B) {
 		{label: "smallBatch", batchSize: 100, batchCount: 1_000},
 		{label: "smallBatch", batchSize: 100, batchCount: 10_000},        // 1,000,000 rows, 10,000 row groups
 		{label: "realisticBatch", batchSize: 100_000, batchCount: 1_000}, // 100,000,000 rows, 1,000 row groups
+	}
+	// The 100,000,000-row case alone takes over a minute, so the CI scale leaves it out.
+	if benchdata.Current() == benchdata.CI {
+		cases = cases[:len(cases)-1]
 	}
 
 	for _, tc := range cases {

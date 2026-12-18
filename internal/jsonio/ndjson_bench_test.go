@@ -44,9 +44,9 @@ func writeNDJSONFile(tb testing.TB, name string, data []byte) string {
 	return path
 }
 
-// BenchmarkNDJSONProcess measures single-worker Process throughput across doc sizes and buffer
+// BenchmarkNDJSON_Process measures single-worker Process throughput across doc sizes and buffer
 // sizes.
-func BenchmarkNDJSONProcess(b *testing.B) {
+func BenchmarkNDJSON_Process(b *testing.B) {
 	type args struct {
 		label      string
 		docSize    int
@@ -123,10 +123,10 @@ func runProcessBenchmark(b *testing.B, path string, workers int, chunkSize int64
 	b.SetBytes(totalBytes.Load() / int64(b.N))
 }
 
-// BenchmarkNDJSONProcessParallel measures parallel speedup across worker counts, using chunk
+// BenchmarkNDJSON_ProcessParallel measures parallel speedup across worker counts, using chunk
 // sizes computed the same way a real caller would (see benchmarkChunkSize) rather than a fixed
 // size that would silently collapse every worker count to one chunk.
-func BenchmarkNDJSONProcessParallel(b *testing.B) {
+func BenchmarkNDJSON_ProcessParallel(b *testing.B) {
 	sizes := []struct {
 		name  string
 		bytes int

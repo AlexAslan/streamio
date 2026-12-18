@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// runConvertBenchCase is one BenchmarkRunConvert/BenchmarkRunConvert_LargeScale case: an input
+// runConvertBenchCase is one BenchmarkE2E_Convert case: an input
 // file already on disk, the --out-format to convert it to, and any extra flags that format needs.
 type runConvertBenchCase struct {
 	label        string
@@ -83,7 +83,7 @@ func buildBenchFixtures(b *testing.B, jsonIn, dir string, batchSize int) map[str
 // benchFormats (5*5 = 25 cases, including same-format passthrough/self-conversion), given each
 // format's fixture path from buildBenchFixtures. batchSize is applied to every case whose output
 // is Parquet or Arrow, the two formats whose writer needs one to stay under Parquet's row-group cap
-// at large scale (0 leaves it at the library default, used by BenchmarkRunConvert).
+// at large scale (0 leaves it at the library default, used by BenchmarkE2E_Convert below large scale).
 func benchAllPairCases(fixtures map[string]string, batchSize int) []runConvertBenchCase {
 	formats := benchFormats()
 	cases := make([]runConvertBenchCase, 0, len(formats)*len(formats))
@@ -106,62 +106,33 @@ func benchAllPairCases(fixtures map[string]string, batchSize int) []runConvertBe
 	return cases
 }
 
-// BenchmarkRunConvert measures the CLI's actual entry point end-to-end — flag-to-option wiring in
+// BenchmarkE2E_Convert measures the CLI's actual entry point end-to-end — flag-to-option wiring in
 // runConvert plus real file I/O through fileWriter/newlineWriter — for every (input format, output
-// format) pair the CLI supports (5*5 = 25, including same-format passthrough/self-conversion),
-// since nothing before this benchmarked anything beyond the library's ProcessFile in isolation.
+// format) pair the CLI supports (5*5 = 25, including same-format passthrough/self-conversion).
 // Each fixture is written once outside the timed loop; every iteration writes a fresh --out file
 // since fileWriter truncates on create.
 //
-// parquet-to-parquet is the raw-passthrough-turned-generic-path case fixed alongside this
-// benchmark (see streamio.go's WithSingleFileOutput routing rule and
-// TestRunConvert_ParquetToParquetProducesOneValidFile): before that fix it silently produced a
-// corrupted output file for any multi-row-group input, so this benchmark existing at all — and
-// passing — is itself a regression guard, not just a throughput number.
-func BenchmarkRunConvert(b *testing.B) {
-	const rows = 20_000
-	const rowsPerGroup = 2_000
+// The row count follows STREAMIO_BENCH_SCALE: 5,000 (ci), 20,000 (local) or 10,000,000 (large). At large scale every
+// Parquet or Arrow output and fixture gets an explicit batch size of 1,000: the library's default (512) would produce
+// roughly 19,531 row groups, uncomfortably close to parquet-go's 32,767-row-group cap (see streaming_encoder.go and
+// TestRunConvert_TooSmallBatchSizeGetsAnActionableError).
+//
+// parquet-to-parquet is the raw-passthrough-turned-generic-path case (see streamio.go's WithSingleFileOutput routing
+// rule and TestRunConvert_ParquetToParquetProducesOneValidFile), so this benchmark passing is also a regression guard.
+func BenchmarkE2E_Convert(b *testing.B) {
+	rows := benchScale(5_000, 20_000, 10_000_000)
+	batchSize := benchScale(0, 0, 1_000)
+	rowsPerGroup := benchScale(1_000, 2_000, 1_000)
 
 	jsonIn := writeNDJSONFixture(b, rows)
 	dir := b.TempDir()
 
-	// The Parquet fixture needs its own row-group size, distinct from the batch size every other
-	// fixture and every benchmark case uses, so it's built directly rather than through
-	// buildBenchFixtures's single batchSize parameter.
-	fixtures := buildBenchFixtures(b, jsonIn, dir, 0)
+	// The Parquet fixture needs its own row-group size, distinct from the batch size every other fixture and every
+	// benchmark case uses, so it is built directly rather than through buildBenchFixtures's single batchSize.
+	fixtures := buildBenchFixtures(b, jsonIn, dir, batchSize)
 	fixtures["parquet"] = writeParquetFixture(b, rows, rowsPerGroup)
 
-	for _, tc := range benchAllPairCases(fixtures, 0) {
-		b.Run(tc.label, func(b *testing.B) {
-			runConvertBench(b, tc, dir, rows)
-		})
-	}
-}
-
-// BenchmarkRunConvert_LargeScale runs the same end-to-end conversions as BenchmarkRunConvert at
-// 10,000,000 rows — the "does this actually work at a large-input scale" size — kept as its own
-// benchmark rather than a case in BenchmarkRunConvert so routine use of that one (e.g. from an
-// editor's "run benchmark" action) doesn't unexpectedly take upward of a minute. Run explicitly
-// with -bench=BenchmarkRunConvert_LargeScale.
-//
-// Every Parquet- or Arrow-output case passes an explicit --batch-size: the library's default (512)
-// would produce roughly 19,531 row groups/record batches for 10,000,000 rows, uncomfortably close
-// to parquet-go's 32,767-row-group cap (see streaming_encoder.go and
-// TestRunConvert_TooSmallBatchSizeGetsAnActionableError) — this benchmark measures realistic
-// large-scale throughput, not that failure mode, so it uses a batch size that keeps row-group/
-// record-batch count well under the cap instead. The Parquet and Arrow *input* fixtures themselves
-// are written with a matching batch size for the same reason.
-func BenchmarkRunConvert_LargeScale(b *testing.B) {
-	const rows = 10_000_000
-	const parquetBatchSize = 1_000 // 10,000 row groups/record batches for 10,000,000 rows.
-
-	jsonIn := writeNDJSONFixture(b, rows)
-	dir := b.TempDir()
-
-	fixtures := buildBenchFixtures(b, jsonIn, dir, parquetBatchSize)
-	fixtures["parquet"] = writeParquetFixture(b, rows, parquetBatchSize)
-
-	for _, tc := range benchAllPairCases(fixtures, parquetBatchSize) {
+	for _, tc := range benchAllPairCases(fixtures, batchSize) {
 		b.Run(tc.label, func(b *testing.B) {
 			runConvertBench(b, tc, dir, rows)
 		})

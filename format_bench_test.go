@@ -59,7 +59,7 @@ func runFormatBench(b *testing.B, path string, format streamio.Format, workers, 
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*wantRows), "ns/row")
 }
 
-// BenchmarkProcessFile_ParquetFormats quantifies what raw passthrough buys over the JSON-decode
+// BenchmarkE2E_ParquetFormats quantifies what raw passthrough buys over the JSON-decode
 // route — which is the generic record path, the only way Parquet→JSON is produced — on the same
 // file, across schema shapes with very different JSON-encoding cost:
 // "narrow" (scalar-only, cheapest possible JSON encode), "wide" (strings + a small map, the
@@ -67,7 +67,7 @@ func runFormatBench(b *testing.B, path string, format streamio.Format, workers, 
 // parquet/record_decoder.go's mapKeys/mapVals zipping). Compare ns/row and B/op per shape — raw
 // passthrough's win should grow with encoding cost, since it skips that cost entirely regardless
 // of shape.
-func BenchmarkProcessFile_ParquetFormats(b *testing.B) {
+func BenchmarkE2E_ParquetFormats(b *testing.B) {
 	type shape struct {
 		name string
 		path string
@@ -91,13 +91,13 @@ func BenchmarkProcessFile_ParquetFormats(b *testing.B) {
 	}
 }
 
-// BenchmarkProcessFile_ParquetFormats_RowGroupSize checks whether raw passthrough's per-row cost
+// BenchmarkE2E_ParquetRowGroupSize checks whether raw passthrough's per-row cost
 // depends on row-group granularity: each dispatched item is a whole row group re-framed as a
 // standalone file, so very small row groups mean more, smaller writer invocations, while the
 // JSON-decode route's per-row cost shouldn't move at all since it never sees row-group
 // boundaries. Coarser row groups should make raw passthrough's ns/row roughly flat or improve
 // slightly; the JSON-decode column should stay flat throughout, as a control.
-func BenchmarkProcessFile_ParquetFormats_RowGroupSize(b *testing.B) {
+func BenchmarkE2E_ParquetRowGroupSize(b *testing.B) {
 	const rows = 20_000
 
 	rowsPerGroup := []int{500, 2_000, 10_000, rows}
@@ -114,11 +114,11 @@ func BenchmarkProcessFile_ParquetFormats_RowGroupSize(b *testing.B) {
 	}
 }
 
-// BenchmarkProcessFile_ParquetFormats_Workers measures how each route parallelizes across
+// BenchmarkE2E_ParquetWorkers measures how each route parallelizes across
 // row-group decode workers. Raw passthrough is a verbatim compressed-byte copy
 // (I/O/memcpy-bound), while JSON-decode does real per-value CPU work and allocates a document per
 // row; the two are expected to scale differently with added workers.
-func BenchmarkProcessFile_ParquetFormats_Workers(b *testing.B) {
+func BenchmarkE2E_ParquetWorkers(b *testing.B) {
 	const rows = 100_000
 	const rowsPerGroup = 6_250 // 16 row groups, enough to keep every worker count below busy.
 
@@ -145,14 +145,14 @@ func BenchmarkProcessFile_ParquetFormats_Workers(b *testing.B) {
 	}
 }
 
-// BenchmarkProcessFile_NDJSON guards against ProcessFile's own routing switch (inputFormat
+// BenchmarkProcess_NDJSON guards against ProcessFile's own routing switch (inputFormat
 // detection, then the raw-versus-generic branch in ProcessFile) picking up overhead that
 // would affect every format, including NDJSON's. This is deliberately a single case, not a
 // doc-size/worker table — jsonio's own test package already has dedicated benchmarks
-// (BenchmarkNDJSONProcess, BenchmarkNDJSONProcessParallel) covering that scaling; this one exists
+// (BenchmarkNDJSON_Process, BenchmarkNDJSON_ProcessParallel) covering that scaling; this one exists
 // to catch a regression in the shared dispatch layer above it, which those can't see since they
 // drive NewRawSource and pool.RunRaw directly, bypassing ProcessFile's routing entirely.
-func BenchmarkProcessFile_NDJSON(b *testing.B) {
+func BenchmarkProcess_NDJSON(b *testing.B) {
 	const rows = 20_000
 
 	path := filepath.Join(b.TempDir(), "bench.ndjson")

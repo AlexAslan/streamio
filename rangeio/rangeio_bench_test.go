@@ -42,7 +42,7 @@ func (c rowCounter) ConsumeBatch(b record.Batch) error {
 	return nil
 }
 
-// benchEnv is what a BenchmarkRemote run was asked to do, read from the environment.
+// benchEnv is what a BenchmarkE2E_Remote run was asked to do, read from the environment.
 type benchEnv struct {
 	path      string
 	columns   []string
@@ -111,16 +111,16 @@ func (e benchEnv) consume(src streamio.Source, workers int) (int64, error) {
 	return rows.Load(), err //nolint:wrapcheck // benchmark helper
 }
 
-// BenchmarkRemote reads a large file through a ReaderAt with injected latency. It needs a file and is
+// BenchmarkE2E_Remote reads a large file through a ReaderAt with injected latency. It needs a file and is
 // skipped without one; run a single case per process, for example:
 //
 //	STREAMIO_BENCH_FILE=mid.parquet STREAMIO_BENCH_LATENCY=20ms STREAMIO_BENCH_BLOCK=8388608 \
-//	  go test -run '^$' -bench BenchmarkRemote -benchtime=1x ./rangeio
+//	  go test -run '^$' -bench BenchmarkE2E_Remote -benchtime=1x ./rangeio
 //
 // STREAMIO_BENCH_LOCAL=1 reads the file directly for a baseline, STREAMIO_BENCH_COLUMNS=a,b projects
 // Parquet columns, and STREAMIO_BENCH_CACHE and STREAMIO_BENCH_READAHEAD set the cache blocks and
 // read-ahead.
-func BenchmarkRemote(b *testing.B) {
+func BenchmarkE2E_Remote(b *testing.B) {
 	e := readBenchEnv()
 	if e.path == "" {
 		b.Skip("set STREAMIO_BENCH_FILE to a large .parquet or .ndjson file")

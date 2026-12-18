@@ -3,9 +3,7 @@ package streamio_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"runtime"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,22 +15,14 @@ import (
 	"github.com/AlexAslan/streamio/internal/options"
 )
 
-// benchCompressedRows is how many rows the compressed benchmarks read; the default is large enough to pass the 64 MiB
+// benchCompressedRows is how many rows the compressed benchmarks read. Large scale is big enough to pass the 64 MiB
 // memory limit, so the large-input path (spool or stream) is what is measured.
-func benchCompressedRows(b *testing.B) int {
-	b.Helper()
-	if v := os.Getenv("STREAMIO_BENCH_ROWS"); v != "" {
-		n, err := strconv.Atoi(v)
-		require.NoError(b, err)
-		return n
-	}
-	return 400_000
-}
+func benchCompressedRows() int { return benchdata.Pick(50_000, 400_000, 2_000_000) }
 
-// BenchmarkCompressedInput compares the two ways a large compressed input is read: spooled to a temp file and then
+// BenchmarkE2E_CompressedInput compares the two ways a large compressed input is read: spooled to a temp file and then
 // decoded by every worker, or streamed and decoded by one worker. first-row-ms is the time to the first document.
-func BenchmarkCompressedInput(b *testing.B) {
-	rows := benchCompressedRows(b)
+func BenchmarkE2E_CompressedInput(b *testing.B) {
+	rows := benchCompressedRows()
 	for _, format := range []string{"ndjson", "csv"} {
 		body := benchdata.LogLines(rows, format == "csv")
 		data := benchdata.Compress(b, benchdata.Codecs()["gzip"], body)

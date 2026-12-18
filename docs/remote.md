@@ -48,7 +48,7 @@ Separately, streamio itself now reports a source that ends before its declared s
 
 ## Measured
 
-A local file served with 20 ms per request, 16 workers, defaults (`BenchmarkRemote`, one case per
+A local file served with 20 ms per request, 16 workers, defaults (`BenchmarkE2E_Remote`, one case per
 process; loopback has no bandwidth limit, so these show request cost, not network speed):
 
 | Case | Local | Remote | Requests | Fetched |
@@ -78,7 +78,7 @@ once more on its way to the decoder), CSV and TSV at scale, and any real object 
 
 ```bash
 STREAMIO_BENCH_FILE=big.parquet STREAMIO_BENCH_LATENCY=20ms \
-  go test -run '^$' -bench BenchmarkRemote -benchtime=1x ./rangeio
+  go test -run '^$' -bench BenchmarkE2E_Remote -benchtime=1x ./rangeio
 ```
 
 `STREAMIO_BENCH_LOCAL=1` reads the file directly, `STREAMIO_BENCH_COLUMNS=a,b` projects Parquet columns,

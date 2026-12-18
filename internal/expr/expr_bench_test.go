@@ -8,7 +8,7 @@ import (
 	"github.com/AlexAslan/streamio/internal/expr"
 )
 
-func BenchmarkMatch(b *testing.B) {
+func BenchmarkExpr_Match(b *testing.B) {
 	p, err := expr.Compile(`age > 18 and name = 'alice' and attrs.env in ('prod', 'staging')`, false)
 	require.NoError(b, err)
 	ev := p.NewEvaluator()
