@@ -63,13 +63,13 @@ flowchart TB
 
 ### Compressed input
 
-A compressed input is decompressed as the workers decode it, in one of two ways:
+What a compressed input does depends on its format, which is read from its first 4 KiB decompressed:
 
-- **Up to 64 MiB decompressed, or Parquet and Arrow IPC (which need random access):** the result is kept in
-  memory, or past the limit spooled to a temp file, and decoded as a file would be.
-- **NDJSON, CSV and TSV past 64 MiB:** the decompressed stream is cut into row-aligned chunks, and each chunk goes
-  to whichever worker is free. Nothing is written to disk, and the first rows arrive after a short read instead of
-  after the whole object.
+- **NDJSON, CSV and TSV:** the decompressed stream is cut into row-aligned chunks, and each chunk goes to whichever
+  worker is free, whatever the input's size. Nothing is written to disk, and the first rows arrive after a short
+  read instead of after the whole object.
+- **Parquet and Arrow IPC (which need random access):** the result is kept in memory up to 64 MiB, or spooled to a
+  temp file past that, and decoded as a file would be.
 
 ```mermaid
 flowchart LR
@@ -84,9 +84,9 @@ flowchart LR
 ```
 
 The splitter is the one serial step. A worker that has finished its chunk reads and cuts the next one while the
-others decode, and workers that are waiting give up as soon as the run is cancelled. Besides the first 64 MiB of the
-decompressed data, which is held in memory while the stream starts, memory stays near `workers x chunk size` (4 MiB
-by default, plus each worker's read buffer; the first chunks are smaller so the first rows are quick). A read that
+others decode, and workers that are waiting give up as soon as the run is cancelled. Memory stays near
+`workers x chunk size` (4 MiB by default, plus each worker's read buffer; the first chunks are smaller so the first
+rows are quick). A read that
 is already blocked on a slow source is not interrupted, so cancelling waits for it to return.
 
 Limits and failures:

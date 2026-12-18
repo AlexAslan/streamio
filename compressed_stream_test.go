@@ -299,3 +299,19 @@ func TestCompressedStream_AStrayQuoteIsAnErrorStreamedAndPlain(t *testing.T) {
 		require.Error(t, err, "workers=%d", workers)
 	}
 }
+
+// TestCompressedStream_ASmallDamagedInputIsStreamedToo pins that a text input is streamed whatever its size, so a
+// small damaged file delivers the rows before the damage and then fails, as a large one does.
+func TestCompressedStream_ASmallDamagedInputIsStreamedToo(t *testing.T) {
+	t.Parallel()
+
+	data := gzipNDJSON(t)
+	var rows atomic.Int64
+	_, err := streamio.ProcessReaderAt(context.Background(), sourceOf("small.ndjson.gz", data[:len(data)*6/10]),
+		func(context.Context, []byte) error { rows.Add(1); return nil },
+		streamio.WithParallelWorkers(1)) // the default memory limit: this input is far below it
+
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Contains(t, err.Error(), "small.ndjson")
+	assert.Positive(t, rows.Load())
+}

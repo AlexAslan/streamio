@@ -19,11 +19,10 @@ Before routing, `ProcessFile` resolves two things from the file's first 4 KiB:
 1. **Compression**: gzip (`1f 8b`), zstd (`28 b5 2f fd`), bzip2 (`BZh` + block magic), xz
    (`fd 37 7a 58 5a 00`), LZ4 frame (`04 22 4d 18`) and framed Snappy magic. Brotli has no magic
    number, so it is picked up from a `.br` extension (or `WithInputCompression`) only; a plain-text
-   file that merely *looks* compressed by name is still read as plain text. A compressed input is
-   decompressed into memory (up to 64 MiB) or, past that, read as a stream when it is NDJSON, CSV or TSV, and
-   spooled to a temp file (removed when the run ends) when it is Parquet or Arrow, which need random access. A
-   stream is cut into row-aligned chunks that every worker decodes, so NDJSON, CSV and TSV decode in parallel
-   without a temp file. `WithMaxDecompressedSize` guards against decompression bombs.
+   file that merely *looks* compressed by name is still read as plain text. A compressed NDJSON, CSV or
+   TSV input is read as a stream, whatever its size: it is cut into row-aligned chunks that every worker decodes,
+   with no temp file. A compressed Parquet or Arrow input needs random access, so it is decompressed into memory
+   (up to 64 MiB) or a temp file (removed when the run ends). `WithMaxDecompressedSize` guards against decompression bombs.
 2. **Format**: Parquet (`PAR1`) and Arrow (`ARROW1`) by magic number, NDJSON by a leading `{`, and
    CSV vs TSV by which delimiter appears a consistent number of times per line outside quotes.
 

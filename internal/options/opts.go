@@ -34,7 +34,8 @@ type Config struct {
 	Parquet             ParquetConfig
 	MaxDecompressedSize int64
 	// DecompressMemoryLimit overrides how many decompressed bytes are kept in memory before the rest
-	// is spooled or streamed; 0 means the default. It is for tests, so there is no public option.
+	// is spooled; 0 means the default. A streamed input is not buffered, so it does not apply. It is for tests, so
+	// there is no public option.
 	DecompressMemoryLimit int64
 	// NoStreaming makes a large compressed input spool to a temp file, as before streaming existed. It is for tests.
 	NoStreaming  bool

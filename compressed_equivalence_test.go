@@ -159,6 +159,32 @@ func tallyOf(tb testing.TB, src streamio.Source, opts ...streamio.Option) record
 	return done
 }
 
+// equivalenceMode is one way a compressed input is read: buffered in memory, spooled to a temp file, or streamed.
+type equivalenceMode struct {
+	name     string
+	limit    int64
+	noStream bool
+}
+
+// options returns the options that select the mode, with the given worker count.
+func (m equivalenceMode) options(workers int) []streamio.Option {
+	opts := []streamio.Option{streamio.WithParallelWorkers(workers), options.WithDecompressMemoryLimit(m.limit)}
+	if m.noStream {
+		opts = append(opts, options.WithoutStreaming())
+	}
+	return opts
+}
+
+// equivalenceModes lists the read paths. Buffered and spooled are what a Parquet or Arrow input takes, and a text
+// input takes with streaming off; streamed is how a text input is read.
+func equivalenceModes() []equivalenceMode {
+	return []equivalenceMode{
+		{"buffered", 0, true},
+		{"spooled", smallMemoryLimit, true},
+		{"streamed", 0, false},
+	}
+}
+
 // TestCompressedInput_EqualsPlain pins what every compressed path must deliver: the rows of the plain file, whether
 // the decompressed data fits in memory or takes the large-input path. It is the contract the large-input path is
 // held to, whichever way that path reads the data.
@@ -176,17 +202,11 @@ func TestCompressedInput_EqualsPlain(t *testing.T) {
 
 		for codecName, c := range codecs() {
 			data := compressWith(t, c, ds.body)
-			for _, mode := range []struct {
-				name  string
-				limit int64
-			}{{"in memory", 0}, {"large input", smallMemoryLimit}} {
+			for _, mode := range equivalenceModes() {
 				for _, workers := range []int{1, 4} {
 					t.Run(fmt.Sprintf("%s/%s/%s/%d workers", ds.name, codecName, mode.name, workers), func(t *testing.T) {
 						t.Parallel()
-						opts := append([]streamio.Option{
-							streamio.WithParallelWorkers(workers),
-							options.WithDecompressMemoryLimit(mode.limit),
-						}, ds.opts...)
+						opts := append(mode.options(workers), ds.opts...)
 						name := ds.file + c.ext
 						assert.Equal(t, wantDocs, documentsOf(t, sourceOf(name, data), opts...))
 						assert.Equal(t, wantTally, tallyOf(t, sourceOf(name, data), opts...))
@@ -195,11 +215,8 @@ func TestCompressedInput_EqualsPlain(t *testing.T) {
 
 				t.Run(fmt.Sprintf("%s/%s/%s/profile", ds.name, codecName, mode.name), func(t *testing.T) {
 					t.Parallel()
-					got, perr := streamio.ProfileReaderAt(context.Background(), sourceOf(ds.file+c.ext, data),
-						append([]streamio.Option{
-							streamio.WithParallelWorkers(1),
-							options.WithDecompressMemoryLimit(mode.limit),
-						}, ds.opts...)...)
+					opts := append(mode.options(1), ds.opts...)
+					got, perr := streamio.ProfileReaderAt(context.Background(), sourceOf(ds.file+c.ext, data), opts...)
 					require.NoError(t, perr)
 					assert.Equal(t, wantProfile, got)
 				})

@@ -81,7 +81,7 @@ that text rather than your own formatting, so `1`, `1.0` and `"1"` are one value
 to its own `RecordConsumer`, with no output. Merge the per-worker consumers yourself afterwards.
 This is how `ProfileFile` is built, and how a stage that needs a first pass (an exact-size sample,
 a set of matching group keys) gets its statistics. Input is always a `ReaderAt`, so a second pass is cheap; a
-compressed input past 64 MiB is decompressed again for each pass.
+compressed NDJSON, CSV or TSV input is streamed, so it is decompressed again for each pass.
 
 `streamio.ConsumeColumns` gives a consumer the same rows as typed column vectors (`record.Batch`)
 instead of a `record.Record` per row, which skips building records at all. It is for a consumer that
