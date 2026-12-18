@@ -109,7 +109,8 @@ Parquet decode error always fail the run regardless of --max-row-errors.`,
 	cmd.Flags().IntVar(&flags.readBufferSize, "read-buffer-size", 0, "read buffer size in bytes (0 = default)")
 	cmd.Flags().IntVar(&flags.batchSize, "batch-size", 0, "documents batched per dispatch (0 = default)")
 	cmd.Flags().Var(newWorkersValue(&flags.workers), "workers", convertWorkersUsage)
-	cmd.Flags().IntVar(&flags.chunkSize, "chunk-size", 0, "NDJSON, CSV and TSV chunk size in bytes, also used to cut a streamed compressed input (0 = default)")
+	cmd.Flags().IntVar(&flags.chunkSize, "chunk-size", 0,
+		"NDJSON, CSV and TSV chunk size in bytes, also used to cut a streamed compressed input (0 = default)")
 	cmd.Flags().IntVar(&flags.maxOpenReaders, "max-open-readers", 0,
 		"max simultaneously open Parquet row-group readers (0 = default)")
 	cmd.Flags().StringVar(&flags.csvDelimiter, "csv-delimiter", "",
