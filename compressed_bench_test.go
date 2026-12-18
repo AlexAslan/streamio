@@ -36,10 +36,13 @@ func benchCompressedBody(rows int, csv bool) string {
 	}
 	for i := range rows {
 		if csv {
-			fmt.Fprintf(&sb, "%d,info,host-%d,\"request %d served from cache, route /api/v1/items/%d\",%d.5\n", i, i%97, i, i%1000, i%100)
+			fmt.Fprintf(&sb, "%d,info,host-%d,\"request %d served from cache, route /api/v1/items/%d\",%d.5\n",
+				i, i%97, i, i%1000, i%100)
 			continue
 		}
-		fmt.Fprintf(&sb, "{\"id\":%d,\"level\":\"info\",\"host\":\"host-%d\",\"message\":\"request %d served from cache, route /api/v1/items/%d\",\"score\":%d.5}\n",
+		fmt.Fprintf(&sb,
+			"{\"id\":%d,\"level\":\"info\",\"host\":\"host-%d\","+
+				"\"message\":\"request %d served from cache, route /api/v1/items/%d\",\"score\":%d.5}\n",
 			i, i%97, i, i%1000, i%100)
 	}
 	return sb.String()
