@@ -36,9 +36,11 @@ type Config struct {
 	// DecompressMemoryLimit overrides how many decompressed bytes are kept in memory before the rest
 	// is spooled or streamed; 0 means the default. It is for tests, so there is no public option.
 	DecompressMemoryLimit int64
-	NDJSON                NDJSONConfig
-	MaxRowErrors          int
-	CSV                   CSVConfig
+	// NoStreaming makes a large compressed input spool to a temp file, as before streaming existed. It is for tests.
+	NoStreaming  bool
+	NDJSON       NDJSONConfig
+	MaxRowErrors int
+	CSV          CSVConfig
 }
 
 // RunConfig holds settings for the decode/dispatch pool that apply no matter which format is

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -221,4 +222,45 @@ func TestCompressedInput_Bzip2LargeInputEqualsPlain(t *testing.T) {
 			streamio.WithParallelWorkers(workers), options.WithDecompressMemoryLimit(16))
 		assert.Equal(t, want, got, "%d workers", workers)
 	}
+}
+
+// spoolFiles counts the files in dir while a run is delivering rows, because the spool file is removed when the run
+// ends, so only a look during the run can see it.
+func spoolFiles(tb testing.TB, dir string, src streamio.Source, opts ...streamio.Option) (int, int) {
+	tb.Helper()
+	var seen, rows int
+	var mu sync.Mutex
+	_, err := streamio.ProcessReaderAt(context.Background(), src, func(_ context.Context, _ []byte) error {
+		entries, rerr := os.ReadDir(dir)
+		mu.Lock()
+		defer mu.Unlock()
+		if rerr == nil {
+			seen = max(seen, len(entries))
+		}
+		rows++
+		return nil
+	}, opts...)
+	require.NoError(tb, err)
+	return seen, rows
+}
+
+// TestCompressedInput_LargeTextIsStreamedNotSpooled pins that NDJSON, CSV and TSV past the memory limit are read as
+// a stream, so no temp file exists while rows are delivered, and that Parquet inside gzip still needs (and gets) one.
+func TestCompressedInput_LargeTextIsStreamedNotSpooled(t *testing.T) {
+	spoolDir := t.TempDir()
+	t.Setenv("TMPDIR", spoolDir)
+
+	for _, ds := range equivalenceDatasets() {
+		data := compressWith(t, codecs()["gzip"], ds.body)
+		opts := append([]streamio.Option{options.WithDecompressMemoryLimit(smallMemoryLimit)}, ds.opts...)
+		seen, rows := spoolFiles(t, spoolDir, sourceOf(ds.file+".gz", data), opts...)
+		assert.Equal(t, 2000, rows, ds.name)
+		assert.Zero(t, seen, "%s: a streamed input must not be spooled to a temp file", ds.name)
+	}
+
+	// The same run with the streaming turned off sees the spool file, so the check above can fail.
+	data := compressWith(t, codecs()["gzip"], equivalenceDatasets()[0].body)
+	seen, _ := spoolFiles(t, spoolDir, sourceOf("in.ndjson.gz", data),
+		options.WithDecompressMemoryLimit(smallMemoryLimit), options.WithoutStreaming())
+	assert.Equal(t, 1, seen, "without streaming the input is spooled")
 }

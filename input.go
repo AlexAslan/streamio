@@ -113,20 +113,25 @@ func openInput(ctx context.Context, src Source, cfg *options.Config) (Source, fu
 
 	release := noop
 	name := src.Name
+	streamed := false
 	if comp != CompressionNone {
-		dsrc, rel, derr := decompress.Open(ctx, src, comp, decompress.Limits{
+		name, _ = sniff.StripCompressionExt(src.Name)
+		dsrc, rel, wasStreamed, derr := decompress.OpenStreaming(ctx, src, comp, decompress.Limits{
 			MaxSize: cfg.MaxDecompressedSize, MemoryLimit: cfg.DecompressMemoryLimit,
+			Stream: func(head []byte) bool { return !cfg.NoStreaming && streamable(head, name, cfg.InputFormat) },
 		})
 		if derr != nil {
 			return Source{}, noop, derr
 		}
-		name, _ = sniff.StripCompressionExt(src.Name)
 		dsrc.Name = name
-		src, release = dsrc, rel
+		src, release, streamed = dsrc, rel, wasStreamed
+	}
+	if streamed {
+		streamOneChunk(cfg)
 	}
 
 	if cfg.InputFormat != "" {
-		return guardSize(src), release, nil
+		return guardUnlessStreamed(src, streamed), release, nil
 	}
 
 	head, err = readHead(src.Reader, src.Size)
@@ -144,7 +149,36 @@ func openInput(ctx context.Context, src Source, cfg *options.Config) (Source, fu
 			src.Name, hint, format, format)
 	}
 	cfg.InputFormat = format
-	return guardSize(src), release, nil
+	return guardUnlessStreamed(src, streamed), release, nil
+}
+
+// streamable reports whether a compressed input whose decompressed data starts with head may be read as a stream:
+// NDJSON, CSV and TSV are read from front to back; Parquet and Arrow IPC need random access and are spooled.
+func streamable(head []byte, name string, explicit Format) bool {
+	format := explicit
+	if format == "" {
+		var err error
+		if format, err = sniffFormat(head, name); err != nil {
+			return false
+		}
+	}
+	return format == FormatJSON || format == FormatCSV || format == FormatTSV
+}
+
+// streamOneChunk configures cfg to read a streamed input with one worker and one chunk, which is how the chunked
+// NDJSON, CSV and TSV decoders read a source from front to back: the one chunk covers the whole (unknown) size.
+func streamOneChunk(cfg *options.Config) {
+	cfg.Run.Workers = 1
+	cfg.NDJSON.ChunkSize, cfg.NDJSON.ChunkSizeSet = int(decompress.UnknownSize), true
+}
+
+// guardUnlessStreamed is guardSize for a source of known size. A streamed source has no size to check, and
+// reports a truncated stream itself.
+func guardUnlessStreamed(src Source, streamed bool) Source {
+	if streamed {
+		return src
+	}
+	return guardSize(src)
 }
 
 // guardSize returns src with a reader that fails a read ending before src.Size, so a source that

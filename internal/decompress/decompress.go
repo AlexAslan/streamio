@@ -19,6 +19,7 @@ import (
 	"github.com/ulikunitz/xz"
 
 	"github.com/AlexAslan/streamio/internal/options"
+	"github.com/AlexAslan/streamio/internal/sniff"
 )
 
 // DefaultMemoryLimit is how many decompressed bytes Open keeps in memory before spooling to disk.
@@ -33,6 +34,9 @@ var ErrNotCompressed = errors.New("streamio: no decompression codec selected")
 // Limits bounds what Open may hold. A zero field means the default (MemoryLimit) or no cap
 // (MaxSize).
 type Limits struct {
+	// Stream is asked, with the first decompressed bytes, whether the input may be read as a stream once it passes
+	// MemoryLimit. A nil Stream, or a false answer, spools to a temp file as before. Only OpenStreaming uses it.
+	Stream func(head []byte) bool
 	// MemoryLimit is the decompressed size above which Open spools to a temp file.
 	MemoryLimit int64
 	// MaxSize is the decompressed size above which Open fails with ErrTooLarge.
@@ -94,11 +98,30 @@ func Open(
 	c options.Compression,
 	lim Limits,
 ) (options.Source, func() error, error) {
+	lim.Stream = nil
+	out, release, _, err := OpenStreaming(ctx, src, c, lim)
+	return out, release, err
+}
+
+// OpenStreaming is Open, except that a result past the memory limit which lim.Stream accepts is not spooled: the
+// returned Source reads the decompressor as it goes, and streamed is true. Such a Source can be read from front to
+// back only (see ForwardReader), so the caller must decode it with one worker and one chunk.
+func OpenStreaming(
+	ctx context.Context,
+	src options.Source,
+	c options.Compression,
+	lim Limits,
+) (options.Source, func() error, bool, error) {
 	zr, err := NewReader(io.NewSectionReader(src.Reader, 0, src.Size), c)
 	if err != nil {
-		return options.Source{}, nil, fmt.Errorf("%s: %w", src.Name, err)
+		return options.Source{}, nil, false, fmt.Errorf("%s: %w", src.Name, err)
 	}
-	defer zr.Close()
+	closeZR := true
+	defer func() {
+		if closeZR {
+			_ = zr.Close()
+		}
+	}()
 
 	memLimit := lim.MemoryLimit
 	if memLimit <= 0 {
@@ -113,20 +136,26 @@ func Open(
 	// One byte past the limit tells "fits in memory" from "needs spooling" without a second read.
 	var mem bytes.Buffer
 	if _, copyErr := io.Copy(&mem, io.LimitReader(in, memLimit+1)); copyErr != nil {
-		return options.Source{}, nil, fmt.Errorf("decompressing %s: %w", src.Name, copyErr)
+		return options.Source{}, nil, false, fmt.Errorf("decompressing %s: %w", src.Name, copyErr)
 	}
 	if int64(mem.Len()) <= memLimit {
 		return options.Source{
 			Reader: bytes.NewReader(mem.Bytes()),
 			Size:   int64(mem.Len()),
 			Name:   src.Name,
-		}, func() error { return nil }, nil
+		}, func() error { return nil }, false, nil
 	}
 
-	return spool(&mem, in, src.Name)
+	if lim.Stream != nil && lim.Stream(mem.Bytes()[:min(mem.Len(), sniff.HeadSize)]) {
+		closeZR = false
+		fr := NewForwardReader(io.MultiReader(&mem, in), src.Name)
+		return options.Source{Reader: fr, Size: UnknownSize, Name: src.Name}, zr.Close, true, nil
+	}
+
+	spooled, rel, spoolErr := spool(&mem, in, src.Name)
+	return spooled, rel, false, spoolErr
 }
 
-// spool writes head followed by the rest of in to a temp file and returns it as a Source.
 func spool(head *bytes.Buffer, in io.Reader, name string) (options.Source, func() error, error) {
 	f, err := os.CreateTemp("", "streamio-decompressed-*")
 	if err != nil {
