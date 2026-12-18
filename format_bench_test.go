@@ -75,9 +75,9 @@ func BenchmarkE2E_ParquetFormats(b *testing.B) {
 	}
 
 	shapes := []shape{
-		{name: "narrow", path: benchdata.Parquet(b, benchdata.Narrow, benchRows, benchRowsPerGroup), rows: benchRows},
-		{name: "wide", path: benchdata.Parquet(b, benchdata.Wide, benchRows, benchRowsPerGroup), rows: benchRows},
-		{name: "map-heavy", path: benchdata.Parquet(b, benchdata.MapHeavy, 5_000, 500), rows: 5_000},
+		{name: "narrow", path: benchdata.ParquetShape(b, benchdata.Narrow, benchRows, benchRowsPerGroup), rows: benchRows},
+		{name: "wide", path: benchdata.ParquetShape(b, benchdata.Wide, benchRows, benchRowsPerGroup), rows: benchRows},
+		{name: "map-heavy", path: benchdata.ParquetShape(b, benchdata.MapHeavy, 5_000, 500), rows: 5_000},
 	}
 
 	for _, s := range shapes {
@@ -103,7 +103,7 @@ func BenchmarkE2E_ParquetRowGroupSize(b *testing.B) {
 	rowsPerGroup := []int{500, 2_000, 10_000, rows}
 
 	for _, rpg := range rowsPerGroup {
-		path := benchdata.Parquet(b, benchdata.Wide, rows, rpg)
+		path := benchdata.ParquetShape(b, benchdata.Wide, rows, rpg)
 		b.Run(fmt.Sprintf("rowGroupSize=%d", rpg), func(b *testing.B) {
 			for _, route := range formatRoutes {
 				b.Run(route.label, func(b *testing.B) {
@@ -122,7 +122,7 @@ func BenchmarkE2E_ParquetWorkers(b *testing.B) {
 	const rows = 100_000
 	const rowsPerGroup = 6_250 // 16 row groups, enough to keep every worker count below busy.
 
-	path := benchdata.Parquet(b, benchdata.Wide, rows, rowsPerGroup)
+	path := benchdata.ParquetShape(b, benchdata.Wide, rows, rowsPerGroup)
 
 	workerCounts := []int{1, 2, 4, 8, runtime.NumCPU()}
 	seen := map[int]bool{}

@@ -56,9 +56,9 @@ type mapHeavyRow struct {
 	ID         int64             `parquet:"id"`
 }
 
-// Parquet writes a rows-row file of the given shape, split into row groups of rowsPerGroup, to a fresh temp dir and
-// returns its path.
-func Parquet(tb testing.TB, shape Shape, rows, rowsPerGroup int) string {
+// ParquetShape writes a rows-row file of the given shape, split into row groups of rowsPerGroup, to a fresh temp dir
+// and returns its path.
+func ParquetShape(tb testing.TB, shape Shape, rows, rowsPerGroup int) string {
 	tb.Helper()
 
 	name := fmt.Sprintf("bench-%s.parquet", shape)
