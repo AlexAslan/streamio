@@ -20,8 +20,8 @@ cloud.google.com/go/storage v1.71.1 h1:VV+UWTHX07FLnwNi2cGL9ECRHEnA9UzIMC6D88DrQ
 cloud.google.com/go/storage v1.71.1/go.mod h1:S4Fb7xUi2nm0TSlnl8V3Cc+Q0+g6AOBpzt57j5/jY8U=
 cloud.google.com/go/trace v1.17.0 h1:7+RAkTVGq3rmO2G74BdhpP1Bvbk3rFWzGt1MfMfHBt8=
 cloud.google.com/go/trace v1.17.0/go.mod h1:GTuZUt8sliPaEYVumjlXAjc4ClYld/nxWBALepV7Mx4=
-github.com/AlexAslan/streamio v0.1.0 h1:I2vVnlp5FXflU2t2gRtHZugfDruoFYcfhlNvW6QUWaE=
-github.com/AlexAslan/streamio v0.1.0/go.mod h1:fPOH7bVqc6tqLrsEYg+saovxZICqkGQ3/N4GDjEEMNg=
+github.com/AlexAslan/streamio v0.2.0 h1:MaC6NUBchSXnkumWAV+MgVbngwvnWRre5wUb+uhZvHI=
+github.com/AlexAslan/streamio v0.2.0/go.mod h1:0S5AGUeG4RiDtkohb8PMzZcmZB/niXPZZ9+BsguDNM8=
 github.com/AlexAslan/streamio/objectio v0.0.1 h1:vV45FfBjZkEKsR/mn+gcdwzYwe3DbTgUPH24W+zziGs=
 github.com/AlexAslan/streamio/objectio v0.0.1/go.mod h1:H/1qtNMvOefb8PFnXzF2DeJj3I0JxfRCFk6ELhbG+DY=
 github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1 h1:lXRYKiej2DNtsYxZ5bPbhbSXnJU+unSgIYN0bCFjwpk=
