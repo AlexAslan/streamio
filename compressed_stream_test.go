@@ -38,58 +38,84 @@ func gzipNDJSON(tb testing.TB) []byte {
 func TestCompressedStream_TruncatedInputDeliversEarlierRowsThenFailsNamingTheObject(t *testing.T) {
 	t.Parallel()
 
-	data := gzipNDJSON(t)
-	cut := data[:len(data)*6/10]
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+			data := gzipNDJSON(t)
+			cut := data[:len(data)*6/10]
 
-	var rows atomic.Int64
-	_, err := streamio.ProcessReaderAt(context.Background(), sourceOf("logs/in.ndjson.gz", cut),
-		func(context.Context, []byte) error { rows.Add(1); return nil }, streamOpts()...)
+			var rows atomic.Int64
+			_, err := streamio.ProcessReaderAt(context.Background(), sourceOf("logs/in.ndjson.gz", cut),
+				func(context.Context, []byte) error { rows.Add(1); return nil },
+				streamOpts(streamio.WithParallelWorkers(workers))...)
 
-	require.Error(t, err)
-	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	assert.Contains(t, err.Error(), "logs/in.ndjson", "the error names the object")
-	assert.Positive(t, rows.Load(), "rows before the damage are delivered")
-	assert.Less(t, rows.Load(), int64(2000))
+			require.Error(t, err)
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			assert.Contains(t, err.Error(), "logs/in.ndjson", "the error names the object")
+			if workers == 1 {
+				// With more workers the failure cancels the ones still decoding earlier chunks, so how many rows
+				// arrive first is not fixed; with one worker every row before the damage does.
+				assert.Positive(t, rows.Load(), "rows before the damage are delivered")
+			}
+			assert.Less(t, rows.Load(), int64(2000))
+		})
+	}
 }
 
 func TestCompressedStream_CorruptInputFails(t *testing.T) {
 	t.Parallel()
 
-	data := bytes.Clone(gzipNDJSON(t))
-	for i := len(data) / 2; i < len(data)/2+64; i++ {
-		data[i] ^= 0xff
-	}
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+			data := bytes.Clone(gzipNDJSON(t))
+			for i := len(data) / 2; i < len(data)/2+64; i++ {
+				data[i] ^= 0xff
+			}
 
-	_, err := streamio.ProcessReaderAt(context.Background(), sourceOf("in.ndjson.gz", data),
-		func(context.Context, []byte) error { return nil }, streamOpts()...)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "in.ndjson")
+			_, err := streamio.ProcessReaderAt(context.Background(), sourceOf("in.ndjson.gz", data),
+				func(context.Context, []byte) error { return nil }, streamOpts(streamio.WithParallelWorkers(workers))...)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "in.ndjson")
+		})
+	}
 }
 
 func TestCompressedStream_CancelStopsTheRead(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var rows atomic.Int64
-	_, err := streamio.ProcessReaderAt(ctx, sourceOf("in.ndjson.gz", gzipNDJSON(t)),
-		func(context.Context, []byte) error {
-			if rows.Add(1) == 10 {
-				cancel()
-			}
-			return nil
-		}, streamOpts()...)
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var rows atomic.Int64
+			_, err := streamio.ProcessReaderAt(ctx, sourceOf("in.ndjson.gz", gzipNDJSON(t)),
+				func(context.Context, []byte) error {
+					if rows.Add(1) == 10 {
+						cancel()
+					}
+					return nil
+				}, streamOpts(streamio.WithParallelWorkers(workers))...)
 
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Less(t, rows.Load(), int64(2000))
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Less(t, rows.Load(), int64(2000))
+		})
+	}
 }
 
 func TestCompressedStream_TheSizeCapAppliesWhileStreaming(t *testing.T) {
 	t.Parallel()
 
-	_, err := streamio.ProcessReaderAt(context.Background(), sourceOf("in.ndjson.gz", gzipNDJSON(t)),
-		func(context.Context, []byte) error { return nil }, streamOpts(streamio.WithMaxDecompressedSize(50_000))...)
-	require.ErrorIs(t, err, streamio.ErrDecompressedTooLarge)
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+			_, err := streamio.ProcessReaderAt(context.Background(), sourceOf("in.ndjson.gz", gzipNDJSON(t)),
+				func(context.Context, []byte) error { return nil },
+				streamOpts(streamio.WithParallelWorkers(workers), streamio.WithMaxDecompressedSize(50_000))...)
+			require.ErrorIs(t, err, streamio.ErrDecompressedTooLarge)
+		})
+	}
 }
 
 func TestCompressedStream_ParquetInsideGzipStillSpools(t *testing.T) {
