@@ -13,6 +13,13 @@ import (
 // DefaultMaxRow is the longest single row (or quoted field) a Splitter will buffer before giving up.
 const DefaultMaxRow = 256 << 20
 
+// firstChunk is the size of the first chunk. Later ones double up to Config.ChunkSize, so the first rows are
+// delivered after a short read instead of a whole chunk.
+const firstChunk = 256 << 10
+
+// maxRamp bounds the shift in the chunk-size ramp.
+const maxRamp = 16
+
 // growFactor is how much a buffer grows by when a row does not fit, and the largest buffer worth keeping.
 const growFactor = 2
 
@@ -43,7 +50,9 @@ type Splitter struct {
 	name  string
 	carry []byte
 	cfg   Config
-	mu    sync.Mutex
+	// chunks counts the chunks handed out, to ramp their size.
+	chunks int
+	mu     sync.Mutex
 }
 
 // Chunk is a run of whole rows. Its Data is valid until Release.
@@ -92,10 +101,12 @@ func (s *Splitter) Next() (*Chunk, error) {
 	buf := (*bp)[:0]
 	buf = append(buf, s.carry...)
 	s.carry = s.carry[:0]
+	target := min(s.cfg.ChunkSize, firstChunk<<min(s.chunks, maxRamp))
+	s.chunks++
 
 	for {
-		if s.err == nil && len(buf) < s.cfg.ChunkSize {
-			buf = s.fill(buf)
+		if s.err == nil && len(buf) < target {
+			buf = s.readUntil(buf, target)
 		}
 
 		if s.err != nil {
@@ -126,11 +137,6 @@ func (s *Splitter) Next() (*Chunk, error) {
 		}
 		buf = s.grow(buf)
 	}
-}
-
-// fill reads from the stream into buf until it holds a chunk's worth, or the stream ends.
-func (s *Splitter) fill(buf []byte) []byte {
-	return s.readUntil(buf, s.cfg.ChunkSize)
 }
 
 // grow doubles buf's room, reading more of the stream into it.

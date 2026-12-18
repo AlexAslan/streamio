@@ -230,3 +230,15 @@ func FuzzSplitter_QuoteAwareMatchesCSV(f *testing.F) {
 		}
 	})
 }
+
+func TestSplitter_ChunksStartSmallAndGrowToTheChunkSize(t *testing.T) {
+	t.Parallel()
+
+	input := strings.Repeat("0123456789abcdef\n", 1<<17) // about 2 MiB
+	chunks, err := drain(t, streamsplit.New(strings.NewReader(input), streamsplit.Config{ChunkSize: 1 << 20}))
+	require.ErrorIs(t, err, io.EOF)
+	require.Greater(t, len(chunks), 3)
+	assert.Less(t, len(chunks[0]), 300<<10, "the first rows come after a short read")
+	assert.Greater(t, len(chunks[1]), len(chunks[0]))
+	assert.Equal(t, input, strings.Join(chunks, ""))
+}
