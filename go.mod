@@ -7,7 +7,7 @@ require (
 	github.com/apache/arrow-go/v18 v18.9.0
 	github.com/klauspost/compress v1.21.0
 	github.com/parquet-go/parquet-go v0.33.1
-	github.com/pierrec/lz4/v4 v4.1.35
+	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/stretchr/testify v1.12.1
 	github.com/ulikunitz/xz v0.5.18
 	go.uber.org/goleak v1.3.0
